@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2, X } from 'lucide-react';
-import { toast } from 'sonner';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { useFeedback } from '../context/FeedbackContext';
 import type { EnvItem, MemberItem, TestStep, TicketPriority, TicketRow, TicketSeverity } from '../types/workspace';
 
 interface CommentItem {
@@ -40,6 +40,7 @@ export default function TicketDetailModal({
   onChanged,
 }: Props) {
   const { user } = useAuth();
+  const { notify } = useFeedback();
   const assignees = members.filter((m) => m.isActive && (m.role === 'DEV' || m.role === 'QA'));
 
   const [title, setTitle] = useState(ticket.title);
@@ -59,23 +60,64 @@ export default function TicketDetailModal({
   const [commentBody, setCommentBody] = useState('');
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [showActivity, setShowActivity] = useState(true);
+  const [failureFrameOpen, setFailureFrameOpen] = useState(false);
+  const [failureNote, setFailureNote] = useState('');
+  const [deleteFrameOpen, setDeleteFrameOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [postingComment, setPostingComment] = useState(false);
+  const [deletingTicket, setDeletingTicket] = useState(false);
+  const [loadingMeta, setLoadingMeta] = useState(true);
 
   const loadMeta = useCallback(async () => {
-    const [cRes, aRes] = await Promise.all([
-      api.get<{ comments: CommentItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/comments`),
-      api.get<{ activity: ActivityItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/activity`),
-    ]);
-    setComments(cRes.data.comments);
-    setActivity(aRes.data.activity);
-  }, [projectId, ticket.id]);
+    try {
+      const [cRes, aRes] = await Promise.all([
+        api.get<{ comments: CommentItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/comments`),
+        api.get<{ activity: ActivityItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/activity`),
+      ]);
+      setComments(cRes.data.comments);
+      setActivity(aRes.data.activity);
+    } catch {
+      notify('error', 'Ticket comments and activity could not be loaded.');
+    } finally {
+      setLoadingMeta(false);
+    }
+  }, [projectId, ticket.id, notify]);
 
   useEffect(() => {
-    loadMeta();
-  }, [loadMeta]);
+    let active = true;
+    Promise.all([
+      api.get<{ comments: CommentItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/comments`),
+      api.get<{ activity: ActivityItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/activity`),
+    ])
+      .then(([commentsResponse, activityResponse]) => {
+        if (!active) return;
+        setComments(commentsResponse.data.comments);
+        setActivity(activityResponse.data.activity);
+      })
+      .catch(() => {
+        if (active) notify('error', 'Ticket comments and activity could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setLoadingMeta(false);
+      });
+    return () => { active = false; };
+  }, [projectId, ticket.id, notify]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (deleteFrameOpen) setDeleteFrameOpen(false);
+      else if (failureFrameOpen) setFailureFrameOpen(false);
+      else onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deleteFrameOpen, failureFrameOpen, onClose]);
 
   const findEnvBySlug = (slug: string) => environments.find((e) => e.slug === slug);
 
   const saveFields = async () => {
+    setSaving(true);
     try {
       const res = await api.patch<{ ticket: TicketRow }>(`/api/projects/${projectId}/tickets/${ticket.id}`, {
         title,
@@ -91,97 +133,110 @@ export default function TicketDetailModal({
         assigneeId: assigneeId ? Number(assigneeId) : null,
       });
       setReopenCount(res.data.ticket.reopenCount);
-      toast.success('Ticket saved');
+      notify('success', 'Ticket details saved.');
       await loadMeta();
       onChanged();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Save failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Ticket details could not be saved.');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const triggerWorkflowMove = async (slug: string, label: string, requireComment = false) => {
+  const triggerWorkflowMove = async (slug: string, comment?: string): Promise<boolean> => {
     const target = findEnvBySlug(slug);
     if (!target) {
-      toast.error(`Environment "${slug}" not found in this project`);
-      return;
-    }
-    let failureComment: string | undefined;
-    if (requireComment) {
-      failureComment = window.prompt(`Optional failure note for ${label}:`) ?? undefined;
+      notify('error', `Environment "${slug}" is not configured in this project.`);
+      return false;
     }
     try {
       const res = await api.patch<{ ticket: TicketRow }>(
         `/api/projects/${projectId}/tickets/${ticket.id}/move`,
-        { environmentId: target.id, comment: failureComment }
+        { environmentId: target.id, comment }
       );
       setEnvironmentId(res.data.ticket.environmentId);
       setReopenCount(res.data.ticket.reopenCount);
-      toast.success(`Moved to ${target.name}`);
+      notify('success', `Ticket moved to ${target.name}.`);
       await loadMeta();
       onChanged();
+      return true;
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Workflow move failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Workflow move failed.');
+      return false;
     }
   };
 
   const addComment = async () => {
     if (!commentBody.trim()) return;
-    await api.post(`/api/projects/${projectId}/tickets/${ticket.id}/comments`, { body: commentBody.trim() });
-    setCommentBody('');
-    toast.success('Comment posted');
-    await loadMeta();
-    onChanged();
+    setPostingComment(true);
+    try {
+      await api.post(`/api/projects/${projectId}/tickets/${ticket.id}/comments`, { body: commentBody.trim() });
+      setCommentBody('');
+      notify('success', 'Comment added to the ticket.');
+      await loadMeta();
+      onChanged();
+    } catch (err: unknown) {
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Comment could not be posted.');
+    } finally {
+      setPostingComment(false);
+    }
   };
 
   const deleteTicket = async () => {
+    setDeletingTicket(true);
     try {
       await api.delete(`/api/projects/${projectId}/tickets/${ticket.id}`);
-      toast.success('Ticket deleted');
+      notify('success', `${ticket.testCaseKey} was deleted.`);
       onChanged();
       onClose();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Delete failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Ticket could not be deleted.');
+    } finally {
+      setDeletingTicket(false);
     }
   };
 
   const canDelete = user?.role === 'ADMIN' || user?.id === ticket.reporterId;
 
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
-      <div className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-6 space-y-5">
+    <div className="frame-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="frame-window frame-wide" role="dialog" aria-modal="true" aria-labelledby="ticket-detail-title" data-testid="ticket-detail-dialog">
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-4">
           <div className="space-y-1 flex-1">
+            <h2 id="ticket-detail-title" className="sr-only">Ticket {ticket.testCaseKey} details</h2>
             <div className="flex items-center gap-2 text-xs font-mono text-emerald-400">
               <span>{ticket.testCaseKey}</span>
               <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-200">{ticket.type}</span>
             </div>
+            <label className="sr-only" htmlFor="ticket-title-edit">Ticket title</label>
             <input
+              id="ticket-title-edit"
+              autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              aria-label="Ticket title"
+              data-testid="ticket-title-edit"
               className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-lg font-semibold"
             />
           </div>
-          <button onClick={onClose} className="p-1 rounded hover:bg-slate-800 text-slate-400">
+          <button type="button" onClick={onClose} aria-label="Close ticket details" className="icon-button">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="grid lg:grid-cols-3 gap-6">
+        <div className="frame-content grid lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-4">
-            <div>
-              <label className="text-xs text-slate-400">Description</label>
-              <textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} className="w-full mt-1 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm" />
-            </div>
+            <label className="field-label">Description
+              <textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} data-testid="ticket-description-edit" />
+            </label>
 
             <div className="grid sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-slate-400">Preconditions</label>
-                <textarea rows={2} value={preconditions} onChange={(e) => setPreconditions(e.target.value)} className="w-full mt-1 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm" />
-              </div>
-              <div>
-                <label className="text-xs text-slate-400">Test Data</label>
-                <textarea rows={2} value={testData} onChange={(e) => setTestData(e.target.value)} className="w-full mt-1 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm" />
-              </div>
+            <label className="field-label">Preconditions
+              <textarea rows={2} value={preconditions} onChange={(e) => setPreconditions(e.target.value)} />
+            </label>
+            <label className="field-label">Test data
+              <textarea rows={2} value={testData} onChange={(e) => setTestData(e.target.value)} />
+            </label>
             </div>
 
             <div className="space-y-2">
@@ -200,12 +255,14 @@ export default function TicketDetailModal({
                   <input
                     value={s.action}
                     placeholder="Action"
+                    aria-label={`Step ${s.order} action`}
                     onChange={(e) => setTestSteps((prev) => prev.map((item, i) => (i === idx ? { ...item, action: e.target.value } : item)))}
                     className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm"
                   />
                   <input
                     value={s.expected}
                     placeholder="Expected"
+                    aria-label={`Step ${s.order} expected result`}
                     onChange={(e) => setTestSteps((prev) => prev.map((item, i) => (i === idx ? { ...item, expected: e.target.value } : item)))}
                     className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm"
                   />
@@ -221,23 +278,22 @@ export default function TicketDetailModal({
             </div>
 
             <div className="grid sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-slate-400">Expected Result</label>
-                <textarea rows={2} value={expectedResult} onChange={(e) => setExpectedResult(e.target.value)} className="w-full mt-1 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm" />
-              </div>
-              <div>
-                <label className="text-xs text-slate-400">Actual Result</label>
-                <textarea rows={2} value={actualResult} onChange={(e) => setActualResult(e.target.value)} className="w-full mt-1 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm" />
-              </div>
+              <label className="field-label">Expected result
+                <textarea rows={2} value={expectedResult} onChange={(e) => setExpectedResult(e.target.value)} />
+              </label>
+              <label className="field-label">Actual result
+                <textarea rows={2} value={actualResult} onChange={(e) => setActualResult(e.target.value)} />
+              </label>
             </div>
 
-            <button onClick={saveFields} className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950">
-              Save Ticket Details
+            <button type="button" onClick={saveFields} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 disabled:opacity-60" data-testid="save-ticket">
+              {saving ? <><span className="button-spinner" /> Saving changes…</> : 'Save ticket details'}
             </button>
 
             <div className="space-y-2 pt-2 border-t border-slate-800">
               <h3 className="text-sm font-medium">Comments ({comments.length})</h3>
-              <div className="space-y-2">
+              <div className="space-y-2" aria-busy={loadingMeta}>
+                {loadingMeta && <p className="text-xs text-slate-400" role="status">Loading conversation and history…</p>}
                 {comments.map((c) => (
                   <div key={c.id} className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-sm">
                     <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
@@ -253,9 +309,11 @@ export default function TicketDetailModal({
                   value={commentBody}
                   onChange={(e) => setCommentBody(e.target.value)}
                   placeholder="Write a comment..."
+                  aria-label="Write a comment"
+                  data-testid="ticket-comment-input"
                   className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
                 />
-                <button onClick={addComment} className="rounded-lg bg-slate-800 px-3 py-2 text-sm hover:bg-slate-700">Post</button>
+                <button type="button" onClick={addComment} disabled={postingComment || !commentBody.trim()} className="rounded-lg bg-slate-800 px-3 py-2 text-sm hover:bg-slate-700 disabled:opacity-50" data-testid="post-ticket-comment">{postingComment ? 'Posting…' : 'Post'}</button>
               </div>
             </div>
 
@@ -284,50 +342,54 @@ export default function TicketDetailModal({
             </div>
           </div>
 
-          <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950 p-4 h-fit">
+          <aside className="workflow-panel space-y-3 rounded-xl border border-slate-800 bg-slate-950 p-4 h-fit">
             <div className="text-xs font-medium text-slate-400 uppercase tracking-wider">Workflow Actions</div>
             <div className="grid grid-cols-2 gap-2">
-              <button onClick={() => triggerWorkflowMove('in-development', 'Start Dev')} className="rounded bg-blue-500/20 text-blue-200 border border-blue-500/40 px-2.5 py-1.5 text-xs">
+              <button type="button" onClick={() => triggerWorkflowMove('in-development')} className="rounded bg-blue-500/20 text-blue-200 border border-blue-500/40 px-2.5 py-1.5 text-xs">
                 Start Dev
               </button>
-              <button onClick={() => triggerWorkflowMove('qa', 'Push to QA')} className="rounded bg-violet-500/20 text-violet-200 border border-violet-500/40 px-2.5 py-1.5 text-xs">
+              <button type="button" onClick={() => triggerWorkflowMove('qa')} className="rounded bg-violet-500/20 text-violet-200 border border-violet-500/40 px-2.5 py-1.5 text-xs">
                 Push to QA
               </button>
-              <button onClick={() => triggerWorkflowMove('staging', 'Pass → Staging')} className="rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 px-2.5 py-1.5 text-xs">
+              <button type="button" onClick={() => triggerWorkflowMove('staging')} className="rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 px-2.5 py-1.5 text-xs">
                 Pass → Staging
               </button>
-              <button onClick={() => triggerWorkflowMove('reopen', 'Fail → Reopen', true)} className="rounded bg-rose-500/20 text-rose-200 border border-rose-500/40 px-2.5 py-1.5 text-xs">
+              <button type="button" onClick={() => { setFailureNote(''); setFailureFrameOpen(true); }} className="rounded bg-rose-500/20 text-rose-200 border border-rose-500/40 px-2.5 py-1.5 text-xs" data-testid="workflow-fail">
                 Fail → Reopen
               </button>
             </div>
 
             <div className="space-y-2 pt-2 text-xs">
-              <label className="block text-slate-400">Environment</label>
-              <select value={environmentId} onChange={(e) => setEnvironmentId(Number(e.target.value))} className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm">
+              <label className="field-label">Environment
+              <select aria-label="Ticket environment" data-testid="ticket-environment" value={environmentId} onChange={(e) => setEnvironmentId(Number(e.target.value))} className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm">
                 {environments.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
               </select>
+              </label>
 
-              <label className="block text-slate-400">Severity</label>
-              <select value={severity} onChange={(e) => setSeverity(e.target.value as TicketSeverity)} className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm">
+              <label className="field-label">Severity
+              <select aria-label="Ticket severity" value={severity} onChange={(e) => setSeverity(e.target.value as TicketSeverity)} className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm">
                 <option value="Critical">Critical</option>
                 <option value="Major">Major</option>
                 <option value="Medium">Medium</option>
                 <option value="Low">Low</option>
               </select>
+              </label>
 
-              <label className="block text-slate-400">Priority</label>
-              <select value={priority} onChange={(e) => setPriority(e.target.value as TicketPriority)} className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm">
+              <label className="field-label">Priority
+              <select aria-label="Ticket priority" value={priority} onChange={(e) => setPriority(e.target.value as TicketPriority)} className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm">
                 <option value="Urgent (P0)">Urgent (P0)</option>
                 <option value="High (P1)">High (P1)</option>
                 <option value="Medium (P2)">Medium (P2)</option>
                 <option value="Low (P3)">Low (P3)</option>
               </select>
+              </label>
 
-              <label className="block text-slate-400">Assignee</label>
-              <select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm">
+              <label className="field-label">Assignee
+              <select aria-label="Ticket assignee" value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm">
                 <option value="">Unassigned</option>
                 {assignees.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.role})</option>)}
               </select>
+              </label>
 
               <div className="pt-2 border-t border-slate-800 space-y-1 text-slate-400">
                 <div>Reopen Count: <strong className="text-slate-200">{reopenCount}</strong></div>
@@ -336,14 +398,48 @@ export default function TicketDetailModal({
               </div>
 
               {canDelete && (
-                <button onClick={deleteTicket} className="mt-3 w-full rounded-lg border border-rose-500/40 bg-rose-950/40 py-2 text-xs text-rose-300 hover:bg-rose-950">
+                <button type="button" onClick={() => setDeleteFrameOpen(true)} className="mt-3 w-full rounded-lg border border-rose-500/40 bg-rose-950/40 py-2 text-xs text-rose-300 hover:bg-rose-950" data-testid="delete-ticket">
                   Delete Ticket
                 </button>
               )}
             </div>
-          </div>
+            </aside>
         </div>
-      </div>
+      </section>
+      {failureFrameOpen && (
+        <div className="nested-frame-backdrop">
+            <section className="nested-frame" role="dialog" aria-modal="true" aria-labelledby="failure-frame-title" data-testid="workflow-failure-dialog">
+              <div className="frame-heading !border-0 !p-0">
+                <div>
+                  <span className="page-eyebrow">Workflow update</span>
+                  <h2 id="failure-frame-title">Reopen this ticket?</h2>
+                  <p>Add a note to help the team understand what failed.</p>
+                </div>
+                <button type="button" className="icon-button" aria-label="Close failure note" onClick={() => setFailureFrameOpen(false)}><X size={17} /></button>
+              </div>
+              <label className="field-label mt-5">Failure note <span className="text-slate-400">(optional)</span>
+                <textarea autoFocus rows={4} maxLength={3000} placeholder="What did not work as expected?" value={failureNote} onChange={(event) => setFailureNote(event.target.value)} data-testid="workflow-failure-note" />
+              </label>
+              <div className="frame-footer -mx-5 -mb-5 mt-5">
+                <button type="button" className="rounded-lg border border-slate-700 px-4 py-2 text-sm" onClick={() => setFailureFrameOpen(false)}>Cancel</button>
+                <button type="button" className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950" onClick={async () => { const moved = await triggerWorkflowMove('reopen', failureNote.trim() || undefined); if (moved) setFailureFrameOpen(false); }} data-testid="confirm-workflow-failure">Reopen ticket</button>
+              </div>
+            </section>
+        </div>
+      )}
+      {deleteFrameOpen && (
+        <div className="nested-frame-backdrop">
+            <section className="nested-frame" role="dialog" aria-modal="true" aria-labelledby="delete-frame-title" data-testid="delete-ticket-dialog">
+              <span className="grid h-10 w-10 place-items-center rounded-xl bg-rose-50 text-rose-600"><Trash2 size={18} /></span>
+              <h2 id="delete-frame-title" className="mt-4 text-lg font-semibold">Delete {ticket.testCaseKey}?</h2>
+              <p className="mt-2 text-sm text-slate-400">This permanently removes the ticket, comments, and activity history.</p>
+              <div className="frame-footer -mx-5 -mb-5 mt-6">
+                <button type="button" className="rounded-lg border border-slate-700 px-4 py-2 text-sm" onClick={() => setDeleteFrameOpen(false)}>Keep ticket</button>
+                <button type="button" className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" onClick={deleteTicket} disabled={deletingTicket} data-testid="confirm-delete-ticket">{deletingTicket ? 'Deleting…' : 'Delete ticket'}</button>
+              </div>
+            </section>
+        </div>
+      )}
     </div>
   );
 }

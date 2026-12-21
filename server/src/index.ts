@@ -32,7 +32,21 @@ const allowedOrigins = Array.from(
   ])
 );
 
-app.use(helmet());
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:', 'blob:'],
+        connectSrc: ["'self'", ...allowedOrigins],
+        frameSrc: ["'self'", 'data:', 'blob:'],
+        objectSrc: ["'none'"],
+      },
+    },
+  })
+);
 app.use(
   cors({
     origin(origin, callback) {

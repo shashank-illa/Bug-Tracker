@@ -69,10 +69,10 @@ export default function TicketListView({
               </tr>
             ) : (
               tickets.map((t) => (
-                <tr key={t.id} className="border-b border-slate-800/60 hover:bg-slate-800/40">
-                  <td className="p-3 font-mono text-xs text-emerald-400 whitespace-nowrap">{t.testCaseKey}</td>
+                <tr key={t.id} className="ticket-table-row border-b border-slate-800/60 hover:bg-slate-800/40" data-testid={`ticket-row-${t.id}`}>
+                  <td className="p-3 font-mono text-xs text-emerald-400 whitespace-nowrap" data-testid={`ticket-key-${t.id}`}>{t.testCaseKey}</td>
                   <td className="p-3">
-                    <button onClick={() => onOpenTicket(t)} className="font-medium text-left hover:text-emerald-300">
+                    <button type="button" onClick={() => onOpenTicket(t)} className="font-medium text-left hover:text-emerald-300" data-testid={`ticket-open-${t.id}`}>
                       {t.title}
                     </button>
                   </td>
@@ -81,6 +81,8 @@ export default function TicketListView({
                     <select
                       value={t.environmentId}
                       onChange={(e) => onInlineMove(t.id, Number(e.target.value))}
+                      aria-label={`Change status for ${t.testCaseKey}`}
+                      data-testid={`ticket-status-${t.id}`}
                       className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
                     >
                       {environments.map((env) => (
@@ -94,6 +96,8 @@ export default function TicketListView({
                     <select
                       value={t.assigneeId ?? ''}
                       onChange={(e) => onInlineAssign(t.id, e.target.value ? Number(e.target.value) : null)}
+                      aria-label={`Change assignee for ${t.testCaseKey}`}
+                      data-testid={`ticket-assignee-${t.id}`}
                       className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
                     >
                       <option value="">Unassigned</option>

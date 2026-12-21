@@ -1,101 +1,156 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard,
+  Activity,
+  ChevronRight,
+  CircleHelp,
   FolderKanban,
-  CheckSquare,
-  Users,
-  KeyRound,
+  LayoutDashboard,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  ShieldCheck,
+  UserRound,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useFeedback } from '../context/FeedbackContext';
+
+const routeNames: Record<string, string> = {
+  '/admin/dashboard': 'Overview',
+  '/dashboard': 'Overview',
+  '/projects': 'Projects',
+  '/my-tickets': 'My tickets',
+  '/admin/users': 'People & access',
+  '/profile': 'Account settings',
+};
 
 export default function AppShell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
+  const { notify } = useFeedback();
   const navigate = useNavigate();
+  const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
 
   if (!user) return <>{children}</>;
 
   const dashPath = user.role === 'ADMIN' ? '/admin/dashboard' : '/dashboard';
+  const title =
+    routeNames[location.pathname] ??
+    (location.pathname.startsWith('/projects/') ? 'Project workspace' : 'Workspace');
+  const initials = user.name
+    .split(/\s+/)
+    .map((part) => part[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
 
   const handleLogout = async () => {
-    await logout();
-    navigate('/login', { replace: true });
+    try {
+      await logout();
+      navigate('/login', { replace: true });
+    } catch {
+      notify('error', 'Sign out could not be completed. Please try again.');
+    }
   };
 
-  const navClass = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition ${
-      isActive ? 'bg-emerald-500/15 text-emerald-300 font-medium' : 'text-slate-300 hover:bg-slate-800'
-    }`;
+  const links = [
+    { to: dashPath, label: 'Overview', icon: LayoutDashboard },
+    { to: '/projects', label: 'Projects', icon: FolderKanban },
+    { to: '/my-tickets', label: 'My tickets', icon: Activity },
+    ...(user.role === 'ADMIN'
+      ? [{ to: '/admin/users', label: 'People & access', icon: Users }]
+      : []),
+  ];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex">
-      <aside
-        className={`${
-          collapsed ? 'w-16' : 'w-60'
-        } shrink-0 border-r border-slate-800 bg-slate-900 flex flex-col justify-between transition-all`}
-      >
-        <div className="p-3 space-y-4">
-          <div className="flex items-center justify-between px-1">
-            {!collapsed && <span className="font-semibold text-sm tracking-wide">QA Tracker</span>}
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">Skip to content</a>
+      <aside className={`app-sidebar${collapsed ? ' is-collapsed' : ''}`} aria-label="Primary navigation">
+        <div>
+          <div className="sidebar-brand">
+            <div className="brand-lockup">
+              <span className="brand-mark" aria-hidden="true"><ShieldCheck size={20} /></span>
+              <span className="brand-copy">
+                <span className="brand-title">Tracework</span>
+                <span className="brand-caption">Quality workspace</span>
+              </span>
+            </div>
             <button
-              onClick={() => setCollapsed((c) => !c)}
-              className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800"
-              aria-label="Toggle sidebar"
+              type="button"
+              className="sidebar-collapse"
+              onClick={() => setCollapsed((value) => !value)}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-expanded={!collapsed}
+              data-testid="sidebar-toggle"
             >
-              {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+              {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
             </button>
           </div>
 
-          <nav className="space-y-1">
-            <NavLink to={dashPath} className={navClass}>
-              <LayoutDashboard className="w-4 h-4 shrink-0" />
-              {!collapsed && <span>Dashboard</span>}
-            </NavLink>
-            <NavLink to="/projects" className={navClass}>
-              <FolderKanban className="w-4 h-4 shrink-0" />
-              {!collapsed && <span>Projects</span>}
-            </NavLink>
-            <NavLink to="/my-tickets" className={navClass}>
-              <CheckSquare className="w-4 h-4 shrink-0" />
-              {!collapsed && <span>My Tickets</span>}
-            </NavLink>
-            {user.role === 'ADMIN' && (
-              <NavLink to="/admin/users" className={navClass}>
-                <Users className="w-4 h-4 shrink-0" />
-                {!collapsed && <span>Users & Access</span>}
-              </NavLink>
-            )}
-          </nav>
+          <div className="sidebar-nav-wrap">
+            <p className="sidebar-section-label">{collapsed ? 'Menu' : 'Workspace'}</p>
+            <nav className="sidebar-nav">
+              {links.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={label}
+                  to={to}
+                  end={to === dashPath}
+                  className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}
+                  title={collapsed ? label : undefined}
+                  data-testid={`nav-${label.toLowerCase().replace(/[^a-z]+/g, '-')}`}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                  <span>{label}</span>
+                  {!collapsed && <ChevronRight className="nav-chevron" size={14} aria-hidden="true" />}
+                </NavLink>
+              ))}
+            </nav>
+          </div>
         </div>
 
-        <div className="p-3 border-t border-slate-800 space-y-2">
+        <div className="sidebar-footer">
+          <NavLink
+            to="/profile"
+            className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}
+            title={collapsed ? 'Account settings' : undefined}
+          >
+            <UserRound size={17} aria-hidden="true" />
+            <span>Account settings</span>
+          </NavLink>
+          <button type="button" className="sidebar-link sidebar-logout" onClick={handleLogout}>
+            <LogOut size={17} aria-hidden="true" />
+            <span>Sign out</span>
+          </button>
           {!collapsed && (
-            <div className="px-2 py-1">
-              <div className="text-sm font-medium truncate">{user.name}</div>
-              <span className="inline-block mt-0.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                {user.role}
+            <div className="sidebar-user">
+              <span className="user-avatar" aria-hidden="true">{initials}</span>
+              <span className="user-meta">
+                <strong>{user.name}</strong>
+                <span>{user.role === 'ADMIN' ? 'Administrator' : user.role === 'QA' ? 'Quality analyst' : 'Developer'}</span>
               </span>
+              <CircleHelp size={15} color="#a2adbd" aria-hidden="true" />
             </div>
           )}
-          <NavLink to="/profile" className={navClass}>
-            <KeyRound className="w-4 h-4 shrink-0" />
-            {!collapsed && <span>Profile & Password</span>}
-          </NavLink>
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-rose-300 hover:bg-slate-800"
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            {!collapsed && <span>Logout</span>}
-          </button>
         </div>
       </aside>
 
-      <main className="flex-1 min-w-0 p-6">{children}</main>
+      <div className="app-main">
+        <header className="app-topbar">
+          <div className="topbar-context" aria-label="Current page">
+            <span>Workspace</span>
+            <ChevronRight size={13} aria-hidden="true" />
+            <strong>{title}</strong>
+          </div>
+          <div className="topbar-status" aria-label="Application status: ready">
+            <span className="status-dot" aria-hidden="true" />
+            Ready for testing
+          </div>
+        </header>
+        <main className="app-content" id="main-content" tabIndex={-1}>
+          {children}
+        </main>
+      </div>
     </div>
   );
 }

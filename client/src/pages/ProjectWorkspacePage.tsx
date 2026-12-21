@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Download, Kanban, List, Plus, Search, Settings } from 'lucide-react';
-import { toast } from 'sonner';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { useFeedback } from '../context/FeedbackContext';
 import ProjectSettingsModal from '../components/ProjectSettingsModal';
 import CreateTicketModal from '../components/CreateTicketModal';
 import TicketListView from '../components/TicketListView';
@@ -35,6 +35,7 @@ const DEFAULT_FILTERS: TicketFilters = {
 export default function ProjectWorkspacePage() {
   const { projectId } = useParams();
   const { user } = useAuth();
+  const { notify } = useFeedback();
   const numericId = Number(projectId);
 
   const [project, setProject] = useState<ProjectDetail | null>(null);
@@ -42,6 +43,8 @@ export default function ProjectWorkspacePage() {
   const [envs, setEnvs] = useState<EnvItem[]>([]);
   const [tickets, setTickets] = useState<TicketRow[]>([]);
   const [totalTickets, setTotalTickets] = useState(0);
+  const [loadingTickets, setLoadingTickets] = useState(true);
+  const [ticketLoadError, setTicketLoadError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'board'>('list');
   const [filters, setFilters] = useState<TicketFilters>(DEFAULT_FILTERS);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +66,7 @@ export default function ProjectWorkspacePage() {
       setEnvs(eRes.data.environments);
       setError(null);
     } catch (err: unknown) {
-      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed to load project');
+      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project details could not be loaded.');
     }
   }, [numericId]);
 
@@ -98,21 +101,78 @@ export default function ProjectWorkspacePage() {
     if (filters.assignedToMe) params.assignedToMe = true;
     else if (filters.assigneeId) params.assigneeId = filters.assigneeId;
 
-    const res = await api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
-      `/api/projects/${numericId}/tickets`,
-      { params }
-    );
-    setTickets(res.data.tickets);
-    setTotalTickets(res.data.pagination.total);
+    try {
+      const res = await api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
+        `/api/projects/${numericId}/tickets`,
+        { params }
+      );
+      setTickets(res.data.tickets);
+      setTotalTickets(res.data.pagination.total);
+      setTicketLoadError(null);
+    } catch {
+      setTicketLoadError('Tickets could not be loaded. Check your connection and try again.');
+    } finally {
+      setLoadingTickets(false);
+    }
   }, [numericId, filters, viewMode]);
 
   useEffect(() => {
-    loadProjectMeta();
-  }, [loadProjectMeta]);
+    if (!Number.isInteger(numericId) || numericId <= 0) return;
+    let active = true;
+    Promise.all([
+      api.get<{ project: ProjectDetail; members: MemberItem[] }>(`/api/projects/${numericId}`),
+      api.get<{ environments: EnvItem[] }>(`/api/projects/${numericId}/environments`),
+    ])
+      .then(([projectResponse, environmentResponse]) => {
+        if (!active) return;
+        setProject(projectResponse.data.project);
+        setMembers(projectResponse.data.members);
+        setEnvs(environmentResponse.data.environments);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project details could not be loaded.');
+        }
+      });
+    return () => { active = false; };
+  }, [numericId]);
 
   useEffect(() => {
-    if (project) loadTickets();
-  }, [project, loadTickets]);
+    if (!project || !Number.isInteger(numericId) || numericId <= 0) return;
+    let active = true;
+    const params: Record<string, string | number | boolean> = {
+      page: viewMode === 'board' ? 1 : filters.page,
+      pageSize: viewMode === 'board' ? 200 : filters.pageSize,
+      sortBy: filters.sortBy,
+      sortDir: filters.sortDir,
+    };
+    if (filters.q.trim()) params.q = filters.q.trim();
+    if (filters.environmentId) params.environmentId = filters.environmentId;
+    if (filters.severity) params.severity = filters.severity;
+    if (filters.priority) params.priority = filters.priority;
+    if (filters.type) params.type = filters.type;
+    if (filters.assignedToMe) params.assignedToMe = true;
+    else if (filters.assigneeId) params.assigneeId = filters.assigneeId;
+
+    api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
+      `/api/projects/${numericId}/tickets`,
+      { params }
+    )
+      .then((response) => {
+        if (!active) return;
+        setTickets(response.data.tickets);
+        setTotalTickets(response.data.pagination.total);
+        setTicketLoadError(null);
+      })
+      .catch(() => {
+        if (active) setTicketLoadError('Tickets could not be loaded. Check your connection and try again.');
+      })
+      .finally(() => {
+        if (active) setLoadingTickets(false);
+      });
+    return () => { active = false; };
+  }, [project, numericId, filters, viewMode]);
 
   const handleExportCsv = async () => {
     if (!project) return;
@@ -137,9 +197,9 @@ export default function ProjectWorkspacePage() {
       a.click();
       a.remove();
       URL.revokeObjectURL(objectUrl);
-      toast.success('CSV exported');
+      notify('success', 'CSV export downloaded.');
     } catch (err: unknown) {
-      toast.error((err as Error)?.message || 'CSV export failed');
+      notify('error', (err as Error)?.message || 'CSV export failed.');
     } finally {
       setExporting(false);
     }
@@ -169,7 +229,7 @@ export default function ProjectWorkspacePage() {
       await loadTickets();
     } catch (err: unknown) {
       setTickets(snapshot);
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Move failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Ticket could not be moved.');
     }
   };
 
@@ -177,24 +237,34 @@ export default function ProjectWorkspacePage() {
     try {
       await api.patch(`/api/projects/${numericId}/tickets/${ticketId}`, { assigneeId });
       await loadTickets();
+      notify('success', 'Ticket assignment updated.');
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Assign failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Ticket assignment could not be updated.');
     }
   };
 
   if (error) {
-    return <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-rose-300 text-sm">{error}</div>;
+    return (
+      <div className="inline-notice" data-kind="error" role="alert">
+        <div className="notice-copy"><strong>Project workspace unavailable</strong>{error}</div>
+        <button type="button" onClick={() => void loadProjectMeta()} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs">Try again</button>
+      </div>
+    );
+  }
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    return <div className="inline-notice" data-kind="error" role="alert"><div className="notice-copy"><strong>Invalid project</strong>The project address does not contain a valid project ID.</div></div>;
   }
   if (!project) {
     return <div className="text-slate-400 text-sm">Loading project...</div>;
   }
 
   return (
-    <div className="space-y-5">
+    <div className="page-stack" data-testid="project-workspace">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <span className="text-xs font-mono text-emerald-400">{project.projectKey}</span>
-          <h1 className="text-2xl font-semibold">{project.name}</h1>
+          <div className="page-eyebrow">{project.projectKey} · Project workspace</div>
+          <h1 className="page-title">{project.name}</h1>
+          <p className="page-description">{project.description || 'Manage this project’s bugs, test cases, and release workflow.'}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -211,8 +281,10 @@ export default function ProjectWorkspacePage() {
           </div>
 
           <button
+            type="button"
             onClick={() => setCreateOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-sm font-medium text-slate-950"
+            data-testid="create-ticket"
           >
             <Plus className="w-4 h-4" /> Create Ticket / Test Case
           </button>
@@ -228,18 +300,24 @@ export default function ProjectWorkspacePage() {
 
           <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
             <button
+              type="button"
               onClick={() => setViewMode('board')}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs ${
                 viewMode === 'board' ? 'bg-slate-800 text-emerald-300' : 'text-slate-400'
               }`}
+              aria-pressed={viewMode === 'board'}
+              data-testid="ticket-view-board"
             >
               <Kanban className="w-3.5 h-3.5" /> Board
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('list')}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs ${
                 viewMode === 'list' ? 'bg-slate-800 text-emerald-300' : 'text-slate-400'
               }`}
+              aria-pressed={viewMode === 'list'}
+              data-testid="ticket-view-list"
             >
               <List className="w-3.5 h-3.5" /> List
             </button>
@@ -247,6 +325,7 @@ export default function ProjectWorkspacePage() {
 
           {user?.role === 'ADMIN' && (
             <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm hover:bg-slate-800"
             >
@@ -257,10 +336,12 @@ export default function ProjectWorkspacePage() {
       </div>
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3">
+      <div className="filter-toolbar flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3" role="search" aria-label="Filter tickets">
         <div className="relative flex-1 min-w-48">
           <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-2.5" />
           <input
+            aria-label="Search tickets"
+            data-testid="ticket-search"
             placeholder="Search key or title..."
             value={filters.q}
             onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value, page: 1 }))}
@@ -314,7 +395,13 @@ export default function ProjectWorkspacePage() {
         </button>
       </div>
 
-      {viewMode === 'list' ? (
+      {ticketLoadError && <div className="inline-notice" data-kind="error" role="alert" data-testid="ticket-load-error"><div className="notice-copy"><strong>Ticket list unavailable</strong>{ticketLoadError}</div><button type="button" className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs" onClick={() => void loadTickets()}>Try again</button></div>}
+
+      {loadingTickets ? (
+        <div className="grid gap-3" aria-label="Loading tickets" aria-busy="true" data-testid="tickets-loading">
+          {[1, 2, 3].map((item) => <div key={item} className="skeleton h-16" />)}
+        </div>
+      ) : viewMode === 'list' ? (
         <TicketListView
           tickets={tickets}
           environments={envs}
