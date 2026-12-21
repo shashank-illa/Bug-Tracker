@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -7,9 +7,11 @@ import {
   FolderKanban,
   LayoutDashboard,
   LogOut,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   ShieldCheck,
+  Sun,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -31,6 +33,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    window.localStorage.getItem('tracework-theme') === 'dark' ? 'dark' : 'light'
+  );
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem('tracework-theme', theme);
+  }, [theme]);
 
   if (!user) return <>{children}</>;
 
@@ -89,7 +99,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="sidebar-nav-wrap">
-            <p className="sidebar-section-label">{collapsed ? 'Menu' : 'Workspace'}</p>
+            <p className="sidebar-section-label">Workspace</p>
             <nav className="sidebar-nav">
               {links.map(({ to, label, icon: Icon }) => (
                 <NavLink
@@ -97,7 +107,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
                   to={to}
                   end={to === dashPath}
                   className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}
-                  title={collapsed ? label : undefined}
+                  title={label}
+                  aria-label={label}
                   data-testid={`nav-${label.toLowerCase().replace(/[^a-z]+/g, '-')}`}
                 >
                   <Icon size={17} aria-hidden="true" />
@@ -113,12 +124,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
           <NavLink
             to="/profile"
             className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}
-            title={collapsed ? 'Account settings' : undefined}
+            title="Account settings"
+            aria-label="Account settings"
           >
             <UserRound size={17} aria-hidden="true" />
             <span>Account settings</span>
           </NavLink>
-          <button type="button" className="sidebar-link sidebar-logout" onClick={handleLogout}>
+          <button type="button" className="sidebar-link sidebar-logout" onClick={handleLogout} title="Sign out" aria-label="Sign out">
             <LogOut size={17} aria-hidden="true" />
             <span>Sign out</span>
           </button>
@@ -142,9 +154,22 @@ export default function AppShell({ children }: { children: ReactNode }) {
             <ChevronRight size={13} aria-hidden="true" />
             <strong>{title}</strong>
           </div>
-          <div className="topbar-status" aria-label="Application status: ready">
-            <span className="status-dot" aria-hidden="true" />
-            Ready for testing
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="theme-toggle"
+              onClick={() => setTheme((value) => value === 'dark' ? 'light' : 'dark')}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+              aria-pressed={theme === 'dark'}
+              data-testid="theme-toggle"
+            >
+              {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+              <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
+            </button>
+            <div className="topbar-status" aria-label="Application status: ready">
+              <span className="status-dot" aria-hidden="true" />
+              Ready for testing
+            </div>
           </div>
         </header>
         <main className="app-content" id="main-content" tabIndex={-1}>
