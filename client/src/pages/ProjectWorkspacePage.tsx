@@ -188,7 +188,7 @@ export default function ProjectWorkspacePage() {
     setExporting(true);
     try {
       const qs = buildFilterParams().toString();
-      const baseUrl = api.defaults.baseURL || 'http://localhost:4000';
+      const baseUrl = api.defaults.baseURL || '';
       const url = `${baseUrl}/api/projects/${numericId}/tickets/export.csv${qs ? `?${qs}` : ''}`;
 
       const res = await fetch(url, { credentials: 'include' });
