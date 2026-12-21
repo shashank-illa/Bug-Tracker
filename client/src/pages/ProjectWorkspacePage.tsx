@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Download, Kanban, List, Plus, Search, Settings } from 'lucide-react';
-import { toast } from 'sonner';
+import { Download, Kanban, List, Milestone, Plus, Search, Settings } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { useFeedback } from '../context/FeedbackContext';
 import ProjectSettingsModal from '../components/ProjectSettingsModal';
+import ProjectSprintsPanel from '../components/ProjectSprintsPanel';
 import CreateTicketModal from '../components/CreateTicketModal';
 import TicketListView from '../components/TicketListView';
 import TicketKanbanBoard from '../components/TicketKanbanBoard';
@@ -35,6 +36,7 @@ const DEFAULT_FILTERS: TicketFilters = {
 export default function ProjectWorkspacePage() {
   const { projectId } = useParams();
   const { user } = useAuth();
+  const { notify } = useFeedback();
   const numericId = Number(projectId);
 
   const [project, setProject] = useState<ProjectDetail | null>(null);
@@ -42,8 +44,13 @@ export default function ProjectWorkspacePage() {
   const [envs, setEnvs] = useState<EnvItem[]>([]);
   const [tickets, setTickets] = useState<TicketRow[]>([]);
   const [totalTickets, setTotalTickets] = useState(0);
+  const [loadingTickets, setLoadingTickets] = useState(true);
+  const [hasLoadedTickets, setHasLoadedTickets] = useState(false);
+  const [ticketLoadError, setTicketLoadError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'board'>('list');
   const [filters, setFilters] = useState<TicketFilters>(DEFAULT_FILTERS);
+  const [draftFilters, setDraftFilters] = useState<TicketFilters>(DEFAULT_FILTERS);
+  const [workspaceView, setWorkspaceView] = useState<'tickets' | 'sprints'>('tickets');
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
@@ -63,7 +70,7 @@ export default function ProjectWorkspacePage() {
       setEnvs(eRes.data.environments);
       setError(null);
     } catch (err: unknown) {
-      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed to load project');
+      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project details could not be loaded.');
     }
   }, [numericId]);
 
@@ -84,6 +91,7 @@ export default function ProjectWorkspacePage() {
 
   const loadTickets = useCallback(async () => {
     if (!Number.isInteger(numericId) || numericId <= 0) return;
+    setLoadingTickets(true);
     const params: Record<string, string | number | boolean> = {
       page: viewMode === 'board' ? 1 : filters.page,
       pageSize: viewMode === 'board' ? 200 : filters.pageSize,
@@ -98,21 +106,82 @@ export default function ProjectWorkspacePage() {
     if (filters.assignedToMe) params.assignedToMe = true;
     else if (filters.assigneeId) params.assigneeId = filters.assigneeId;
 
-    const res = await api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
-      `/api/projects/${numericId}/tickets`,
-      { params }
-    );
-    setTickets(res.data.tickets);
-    setTotalTickets(res.data.pagination.total);
+    try {
+      const res = await api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
+        `/api/projects/${numericId}/tickets`,
+        { params }
+      );
+      setTickets(res.data.tickets);
+      setTotalTickets(res.data.pagination.total);
+      setTicketLoadError(null);
+    } catch {
+      setTicketLoadError('Tickets could not be loaded. Check your connection and try again.');
+    } finally {
+      setLoadingTickets(false);
+      setHasLoadedTickets(true);
+    }
   }, [numericId, filters, viewMode]);
 
   useEffect(() => {
-    loadProjectMeta();
-  }, [loadProjectMeta]);
+    if (!Number.isInteger(numericId) || numericId <= 0) return;
+    let active = true;
+    Promise.all([
+      api.get<{ project: ProjectDetail; members: MemberItem[] }>(`/api/projects/${numericId}`),
+      api.get<{ environments: EnvItem[] }>(`/api/projects/${numericId}/environments`),
+    ])
+      .then(([projectResponse, environmentResponse]) => {
+        if (!active) return;
+        setProject(projectResponse.data.project);
+        setMembers(projectResponse.data.members);
+        setEnvs(environmentResponse.data.environments);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project details could not be loaded.');
+        }
+      });
+    return () => { active = false; };
+  }, [numericId]);
 
   useEffect(() => {
-    if (project) loadTickets();
-  }, [project, loadTickets]);
+    if (!project || !Number.isInteger(numericId) || numericId <= 0) return;
+    let active = true;
+    const params: Record<string, string | number | boolean> = {
+      page: viewMode === 'board' ? 1 : filters.page,
+      pageSize: viewMode === 'board' ? 200 : filters.pageSize,
+      sortBy: filters.sortBy,
+      sortDir: filters.sortDir,
+    };
+    if (filters.q.trim()) params.q = filters.q.trim();
+    if (filters.environmentId) params.environmentId = filters.environmentId;
+    if (filters.severity) params.severity = filters.severity;
+    if (filters.priority) params.priority = filters.priority;
+    if (filters.type) params.type = filters.type;
+    if (filters.assignedToMe) params.assignedToMe = true;
+    else if (filters.assigneeId) params.assigneeId = filters.assigneeId;
+
+    api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
+      `/api/projects/${numericId}/tickets`,
+      { params }
+    )
+      .then((response) => {
+        if (!active) return;
+        setTickets(response.data.tickets);
+        setTotalTickets(response.data.pagination.total);
+        setTicketLoadError(null);
+      })
+      .catch(() => {
+        if (active) setTicketLoadError('Tickets could not be loaded. Check your connection and try again.');
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingTickets(false);
+          setHasLoadedTickets(true);
+        }
+      });
+    return () => { active = false; };
+  }, [project, numericId, filters, viewMode]);
 
   const handleExportCsv = async () => {
     if (!project) return;
@@ -137,9 +206,9 @@ export default function ProjectWorkspacePage() {
       a.click();
       a.remove();
       URL.revokeObjectURL(objectUrl);
-      toast.success('CSV exported');
+      notify('success', 'CSV export downloaded.');
     } catch (err: unknown) {
-      toast.error((err as Error)?.message || 'CSV export failed');
+      notify('error', (err as Error)?.message || 'CSV export failed.');
     } finally {
       setExporting(false);
     }
@@ -169,7 +238,7 @@ export default function ProjectWorkspacePage() {
       await loadTickets();
     } catch (err: unknown) {
       setTickets(snapshot);
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Move failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Ticket could not be moved.');
     }
   };
 
@@ -177,24 +246,65 @@ export default function ProjectWorkspacePage() {
     try {
       await api.patch(`/api/projects/${numericId}/tickets/${ticketId}`, { assigneeId });
       await loadTickets();
+      notify('success', 'Ticket assignment updated.');
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Assign failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Ticket assignment could not be updated.');
     }
   };
 
+  const applyFilters = () => {
+    setLoadingTickets(true);
+    setFilters((current) => ({
+      ...draftFilters,
+      sortBy: current.sortBy,
+      sortDir: current.sortDir,
+      page: 1,
+      pageSize: current.pageSize,
+    }));
+  };
+
+  const updateAppliedFilters = (patch: Partial<TicketFilters>) => {
+    setLoadingTickets(true);
+    setFilters((current) => ({ ...current, ...patch }));
+  };
+
+  const clearFilters = () => {
+    setDraftFilters(DEFAULT_FILTERS);
+    setLoadingTickets(true);
+    setFilters(DEFAULT_FILTERS);
+  };
+
+  const filtersChanged =
+    draftFilters.q !== filters.q ||
+    draftFilters.environmentId !== filters.environmentId ||
+    draftFilters.severity !== filters.severity ||
+    draftFilters.priority !== filters.priority ||
+    draftFilters.type !== filters.type ||
+    draftFilters.assigneeId !== filters.assigneeId ||
+    draftFilters.assignedToMe !== filters.assignedToMe;
+
   if (error) {
-    return <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-rose-300 text-sm">{error}</div>;
+    return (
+      <div className="inline-notice" data-kind="error" role="alert">
+        <div className="notice-copy"><strong>Project workspace unavailable</strong>{error}</div>
+        <button type="button" onClick={() => void loadProjectMeta()} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs">Try again</button>
+      </div>
+    );
+  }
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    return <div className="inline-notice" data-kind="error" role="alert"><div className="notice-copy"><strong>Invalid project</strong>The project address does not contain a valid project ID.</div></div>;
   }
   if (!project) {
     return <div className="text-slate-400 text-sm">Loading project...</div>;
   }
 
   return (
-    <div className="space-y-5">
+    <div className="page-stack" data-testid="project-workspace">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <span className="text-xs font-mono text-emerald-400">{project.projectKey}</span>
-          <h1 className="text-2xl font-semibold">{project.name}</h1>
+          <div className="page-eyebrow">{project.projectKey} · Project workspace</div>
+          <h1 className="page-title">{project.name}</h1>
+          <p className="page-description">{project.description || 'Manage this project’s bugs, test cases, and release workflow.'}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -210,43 +320,75 @@ export default function ProjectWorkspacePage() {
             ))}
           </div>
 
-          <button
+          <div className="workspace-view-switch" role="tablist" aria-label="Project views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceView === 'tickets'}
+              onClick={() => setWorkspaceView('tickets')}
+              className={`workspace-view-tab${workspaceView === 'tickets' ? ' is-active' : ''}`}
+              data-testid="project-view-tickets"
+            >
+              <List className="w-4 h-4" /> Tickets
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceView === 'sprints'}
+              onClick={() => setWorkspaceView('sprints')}
+              className={`workspace-view-tab${workspaceView === 'sprints' ? ' is-active' : ''}`}
+              data-testid="project-view-sprints"
+            >
+              <Milestone className="w-4 h-4" /> Sprints
+            </button>
+          </div>
+
+          {workspaceView === 'tickets' && <button
+            type="button"
             onClick={() => setCreateOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-sm font-medium text-slate-950"
+            data-testid="create-ticket"
           >
             <Plus className="w-4 h-4" /> Create Ticket / Test Case
-          </button>
+          </button>}
 
-          <button
+          {workspaceView === 'tickets' && <button
             type="button"
             onClick={handleExportCsv}
             disabled={exporting}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm hover:bg-slate-800 disabled:opacity-50"
           >
             <Download className="w-4 h-4" /> {exporting ? 'Exporting...' : 'CSV'}
-          </button>
+          </button>}
 
-          <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
+          {workspaceView === 'tickets' && <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
             <button
-              onClick={() => setViewMode('board')}
+              type="button"
+              onClick={() => { setLoadingTickets(true); setViewMode('board'); }}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs ${
                 viewMode === 'board' ? 'bg-slate-800 text-emerald-300' : 'text-slate-400'
               }`}
+              aria-pressed={viewMode === 'board'}
+              data-testid="ticket-view-board"
             >
               <Kanban className="w-3.5 h-3.5" /> Board
             </button>
             <button
-              onClick={() => setViewMode('list')}
+              type="button"
+              onClick={() => { setLoadingTickets(true); setViewMode('list'); }}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs ${
                 viewMode === 'list' ? 'bg-slate-800 text-emerald-300' : 'text-slate-400'
               }`}
+              aria-pressed={viewMode === 'list'}
+              data-testid="ticket-view-list"
             >
               <List className="w-3.5 h-3.5" /> List
             </button>
-          </div>
+          </div>}
 
           {user?.role === 'ADMIN' && (
             <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm hover:bg-slate-800"
             >
@@ -256,30 +398,31 @@ export default function ProjectWorkspacePage() {
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3">
+      {workspaceView === 'tickets' && <><div className="filter-toolbar flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3" role="search" aria-label="Filter tickets">
         <div className="relative flex-1 min-w-48">
           <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-2.5" />
           <input
+            aria-label="Search tickets"
+            data-testid="ticket-search"
             placeholder="Search key or title..."
-            value={filters.q}
-            onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value, page: 1 }))}
+            value={draftFilters.q}
+            onChange={(e) => setDraftFilters((f) => ({ ...f, q: e.target.value, page: 1 }))}
             className="w-full rounded-lg border border-slate-700 bg-slate-950 pl-8 pr-3 py-1.5 text-sm"
           />
         </div>
 
-        <select value={filters.environmentId} onChange={(e) => setFilters((f) => ({ ...f, environmentId: e.target.value, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
+        <select value={draftFilters.environmentId} onChange={(e) => setDraftFilters((f) => ({ ...f, environmentId: e.target.value, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
           <option value="">All Environments</option>
           {envs.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
         </select>
 
-        <select value={filters.type} onChange={(e) => setFilters((f) => ({ ...f, type: e.target.value, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
+        <select value={draftFilters.type} onChange={(e) => setDraftFilters((f) => ({ ...f, type: e.target.value, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
           <option value="">All Types</option>
           <option value="Bug">Bug</option>
           <option value="Test Case">Test Case</option>
         </select>
 
-        <select value={filters.severity} onChange={(e) => setFilters((f) => ({ ...f, severity: e.target.value, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
+        <select value={draftFilters.severity} onChange={(e) => setDraftFilters((f) => ({ ...f, severity: e.target.value, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
           <option value="">All Severities</option>
           <option value="Critical">Critical</option>
           <option value="Major">Major</option>
@@ -287,7 +430,7 @@ export default function ProjectWorkspacePage() {
           <option value="Low">Low</option>
         </select>
 
-        <select value={filters.priority} onChange={(e) => setFilters((f) => ({ ...f, priority: e.target.value, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
+        <select value={draftFilters.priority} onChange={(e) => setDraftFilters((f) => ({ ...f, priority: e.target.value, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
           <option value="">All Priorities</option>
           <option value="Urgent (P0)">Urgent (P0)</option>
           <option value="High (P1)">High (P1)</option>
@@ -295,7 +438,7 @@ export default function ProjectWorkspacePage() {
           <option value="Low (P3)">Low (P3)</option>
         </select>
 
-        <select value={filters.assigneeId} onChange={(e) => setFilters((f) => ({ ...f, assigneeId: e.target.value, assignedToMe: false, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
+        <select value={draftFilters.assigneeId} onChange={(e) => setDraftFilters((f) => ({ ...f, assigneeId: e.target.value, assignedToMe: false, page: 1 }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs">
           <option value="">All Assignees</option>
           {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select>
@@ -303,25 +446,44 @@ export default function ProjectWorkspacePage() {
         <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 px-1">
           <input
             type="checkbox"
-            checked={filters.assignedToMe}
-            onChange={(e) => setFilters((f) => ({ ...f, assignedToMe: e.target.checked, assigneeId: '', page: 1 }))}
+            checked={draftFilters.assignedToMe}
+            onChange={(e) => setDraftFilters((f) => ({ ...f, assignedToMe: e.target.checked, assigneeId: '', page: 1 }))}
           />
           Assigned to Me
         </label>
 
-        <button onClick={() => setFilters(DEFAULT_FILTERS)} className="text-xs text-slate-400 hover:text-slate-200 px-2">
+        <button type="button" onClick={clearFilters} className="text-xs text-slate-400 hover:text-slate-200 px-2">
           Clear Filters
+        </button>
+        <button type="button" onClick={applyFilters} disabled={!filtersChanged || loadingTickets} className="primary-button filter-apply-button" data-testid="apply-ticket-filters">
+          {loadingTickets ? <span className="loading-spinner" aria-hidden="true" /> : null}
+          {loadingTickets ? 'Applying…' : 'Apply'}
         </button>
       </div>
 
-      {viewMode === 'list' ? (
+      <div className="ticket-results-status" aria-live="polite">
+        {loadingTickets && hasLoadedTickets ? (
+          <span><span className="loading-spinner" aria-hidden="true" /> Updating tickets…</span>
+        ) : ticketLoadError ? (
+          <span className="ticket-results-error" data-testid="ticket-load-error">
+            <span role="alert">{ticketLoadError}</span>
+            <button type="button" onClick={() => void loadTickets()}>Try again</button>
+          </span>
+        ) : null}
+      </div>
+
+      {!hasLoadedTickets ? (
+        <div className="ticket-initial-loading" aria-label="Loading tickets" aria-busy="true" data-testid="tickets-loading">
+          {[1, 2, 3].map((item) => <div key={item} className="skeleton h-16" />)}
+        </div>
+      ) : viewMode === 'list' ? (
         <TicketListView
           tickets={tickets}
           environments={envs}
           members={members}
           filters={filters}
           total={totalTickets}
-          onFilterChange={(patch) => setFilters((f) => ({ ...f, ...patch }))}
+          onFilterChange={updateAppliedFilters}
           onInlineMove={handleMoveTicket}
           onInlineAssign={handleAssignTicket}
           onOpenTicket={setSelectedTicket}
@@ -334,8 +496,11 @@ export default function ProjectWorkspacePage() {
           onOpenTicket={setSelectedTicket}
         />
       )}
+      </>}
 
-      {createOpen && (
+      {workspaceView === 'sprints' && <ProjectSprintsPanel projectId={project.id} />}
+
+      {createOpen && workspaceView === 'tickets' && (
         <CreateTicketModal
           projectId={project.id}
           environments={envs}
@@ -345,7 +510,7 @@ export default function ProjectWorkspacePage() {
         />
       )}
 
-      {selectedTicket && (
+      {selectedTicket && workspaceView === 'tickets' && (
         <TicketDetailModal
           projectId={project.id}
           ticket={selectedTicket}

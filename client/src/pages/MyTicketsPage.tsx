@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ArrowUpRight, CheckSquare2, CircleAlert } from 'lucide-react';
 import { api } from '../lib/api';
 
 interface AssignedTicket {
@@ -21,56 +22,62 @@ interface AssignedTicket {
 export default function MyTicketsPage() {
   const [tickets, setTickets] = useState<AssignedTicket[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api
-      .get<{ tickets: AssignedTicket[] }>('/api/tickets/assigned-to-me')
-      .then((res) => setTickets(res.data.tickets))
+  const load = () => {
+    api.get<{ tickets: AssignedTicket[] }>('/api/tickets/assigned-to-me')
+      .then((response) => {
+        setTickets(response.data.tickets);
+        setError(null);
+      })
+      .catch(() => setError('Your assigned tickets could not be loaded. Please try again.'))
       .finally(() => setLoading(false));
-  }, []);
+  };
 
-  if (loading) {
-    return <div className="h-40 rounded-xl bg-slate-900 border border-slate-800 animate-pulse" />;
-  }
+  useEffect(() => { load(); }, []);
 
   return (
-    <div className="space-y-5">
-      <h1 className="text-2xl font-semibold">My Tickets</h1>
-      {tickets.length === 0 ? (
-        <div className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-sm text-slate-400">
-          No tickets are currently assigned to you.
+    <div className="page-stack" data-testid="my-tickets-page">
+      <header className="page-header">
+        <div>
+          <div className="page-eyebrow">Personal queue</div>
+          <h1 className="page-title">My tickets</h1>
+          <p className="page-description">A focused list of work currently assigned to you across projects.</p>
         </div>
+        <div className="my-ticket-total"><CheckSquare2 size={16} /><strong>{loading ? '…' : tickets.length}</strong><span>assigned</span></div>
+      </header>
+
+      {error && <div className="inline-notice" data-kind="error" role="alert"><div className="notice-copy"><strong>Couldn’t load your queue</strong>{error}</div><button type="button" onClick={load} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs">Try again</button></div>}
+
+      {loading ? (
+        <div className="panel grid gap-3" aria-label="Loading assigned tickets" aria-busy="true">
+          {[1, 2, 3, 4].map((item) => <div key={item} className="skeleton h-14" />)}
+        </div>
+      ) : tickets.length === 0 ? (
+        <section className="empty-panel" data-testid="my-tickets-empty">
+          <span className="empty-icon"><CheckSquare2 size={23} /></span>
+          <h2>You’re all caught up</h2>
+          <p>Tickets assigned to you will show up here when your team needs your help.</p>
+          <Link to="/projects" className="inline-flex items-center gap-1 text-sm font-semibold text-emerald-400">Browse projects <ArrowUpRight size={15} /></Link>
+        </section>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
-          <table className="w-full text-sm text-left">
-            <thead className="border-b border-slate-800 text-slate-400 text-xs">
-              <tr>
-                <th className="p-3">Project</th>
-                <th className="p-3">Key</th>
-                <th className="p-3">Title</th>
-                <th className="p-3">Environment</th>
-                <th className="p-3">Severity</th>
-                <th className="p-3">Priority</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tickets.map((t) => (
-                <tr key={t.id} className="border-b border-slate-800/60">
-                  <td className="p-3 text-xs text-slate-400">{t.projectKey}</td>
-                  <td className="p-3 font-mono text-xs text-emerald-400">
-                    <Link to={`/projects/${t.projectId}`} className="hover:underline">
-                      {t.testCaseKey}
-                    </Link>
-                  </td>
-                  <td className="p-3 font-medium">{t.title}</td>
-                  <td className="p-3 text-xs">{t.environmentName}</td>
-                  <td className="p-3 text-xs">{t.severity}</td>
-                  <td className="p-3 text-xs">{t.priority}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <section className="ticket-queue" aria-label="Assigned tickets">
+          {tickets.map((ticket) => (
+            <Link to={`/projects/${ticket.projectId}`} className="queue-row" key={ticket.id} data-testid={`assigned-ticket-${ticket.id}`}>
+              <span className={`queue-type ${ticket.type === 'Bug' ? 'is-bug' : 'is-test'}`}><CircleAlert size={16} /></span>
+              <div className="queue-main">
+                <div className="queue-keyline"><span className="queue-project">{ticket.projectKey}</span><span className="queue-key">{ticket.testCaseKey}</span></div>
+                <strong>{ticket.title}</strong>
+                <span className="queue-project-name">{ticket.projectName}</span>
+              </div>
+              <span className="queue-status"><i style={{ backgroundColor: ticket.environmentColor }} />{ticket.environmentName}</span>
+              <span className={`severity-pill severity-${ticket.severity.toLowerCase()}`}>{ticket.severity}</span>
+              <span className="queue-priority">{ticket.priority}</span>
+              <span className="queue-date">Updated {new Date(ticket.updatedAt).toLocaleDateString()}</span>
+              <ArrowUpRight size={16} className="queue-arrow" aria-hidden="true" />
+            </Link>
+          ))}
+        </section>
       )}
     </div>
   );

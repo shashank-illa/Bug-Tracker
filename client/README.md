@@ -1,75 +1,37 @@
-# React + TypeScript + Vite
+# Tracework client
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Tracework is a React and TypeScript workspace for managing projects, bugs, test cases, and QA workflows.
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```sh
+npm install
+npm run dev
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+The client uses `http://localhost:4000` for the API by default. Set `VITE_API_URL` to use another API base URL.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+On Windows, run `start-app.bat` from the repository root to build and start the API and client in separate terminal windows. Keep both windows open while using the app.
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## Checks
 
+```sh
+npm run lint
+npm run build
 ```
+
+Dialogs and common controls expose accessible names and stable `data-testid` selectors for browser automation. Prefer role/name locators where possible; use the test IDs for repeated rows, workflow actions, and state-specific assertions.
+
+## Project workflows
+
+Open a project and select **Sprints** to create, edit, start, complete, or delete sprints and assign unassigned project tickets. Tickets belong to at most one sprint; deleting a sprint leaves its tickets in the project as unassigned. Sprint actions use project-scoped API routes and require the same project access as ticket workflows.
+
+Ticket filter controls are drafts until **Apply** is selected. The theme toggle in the workspace header persists the light/dark choice in browser storage.
+
+From the repository root, apply the server schema update before using sprint workflows:
+
+```sh
+npm --prefix server run db:migrate
+```
+
+Sprint controls expose stable selectors such as `create-sprint`, `sprint-card-<id>`, `sprint-start-<id>`, `sprint-complete-<id>`, and `sprint-tasks-<id>`.

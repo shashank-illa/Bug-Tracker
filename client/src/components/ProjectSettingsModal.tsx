@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
-import { toast } from 'sonner';
 import { api } from '../lib/api';
+import { useFeedback } from '../context/FeedbackContext';
 
 interface EnvItem {
   id: number;
@@ -47,6 +47,7 @@ export default function ProjectSettingsModal({
   onClose,
   onUpdated,
 }: Props) {
+  const { notify } = useFeedback();
   const [tab, setTab] = useState<'general' | 'environments' | 'members'>('environments');
   const [name, setName] = useState(projectName);
   const [description, setDescription] = useState(projectDescription);
@@ -55,6 +56,8 @@ export default function ProjectSettingsModal({
   const [newEnvName, setNewEnvName] = useState('');
   const [newEnvColor, setNewEnvColor] = useState('#64748b');
   const [reassignTargetByEnv, setReassignTargetByEnv] = useState<Record<number, number>>({});
+  const [environmentToDelete, setEnvironmentToDelete] = useState<EnvItem | null>(null);
+  const [deletingEnvironment, setDeletingEnvironment] = useState(false);
 
   const [allUsers, setAllUsers] = useState<UserOption[]>([]);
 
@@ -69,18 +72,40 @@ export default function ProjectSettingsModal({
   };
 
   useEffect(() => {
-    loadEnvs();
-    loadUsers();
-  }, [projectId]);
+    let active = true;
+    Promise.all([
+      api.get<{ environments: EnvItem[] }>(`/api/projects/${projectId}/environments`),
+      api.get<{ users: UserOption[] }>('/api/users'),
+    ])
+      .then(([environmentResponse, usersResponse]) => {
+        if (!active) return;
+        setEnvs(environmentResponse.data.environments);
+        setAllUsers(usersResponse.data.users);
+      })
+      .catch(() => {
+        if (active) notify('error', 'Project settings could not be loaded.');
+      });
+    return () => { active = false; };
+  }, [projectId, notify]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (environmentToDelete) setEnvironmentToDelete(null);
+      else onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [environmentToDelete, onClose]);
 
   const saveGeneral = async (e: FormEvent) => {
     e.preventDefault();
     try {
       await api.patch(`/api/projects/${projectId}`, { name, description });
-      toast.success('Project updated');
+      notify('success', 'Project details updated.');
       onUpdated();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project details could not be updated.');
     }
   };
 
@@ -93,22 +118,22 @@ export default function ProjectSettingsModal({
         color: newEnvColor,
       });
       setNewEnvName('');
-      toast.success('Environment added');
+      notify('success', 'Workflow environment added.');
       await loadEnvs();
       onUpdated();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Environment could not be added.');
     }
   };
 
   const renameOrColor = async (env: EnvItem, patch: Partial<Pick<EnvItem, 'name' | 'color'>>) => {
     try {
       await api.patch(`/api/projects/${projectId}/environments/${env.id}`, patch);
-      toast.success('Environment updated');
+      notify('success', 'Workflow environment updated.');
       await loadEnvs();
       onUpdated();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Environment could not be updated.');
     }
   };
 
@@ -126,24 +151,29 @@ export default function ProjectSettingsModal({
       setEnvs(res.data.environments);
       onUpdated();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Reorder failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Environment order could not be updated.');
     }
   };
 
   const deleteEnv = async (env: EnvItem) => {
     const reassignToEnvironmentId = reassignTargetByEnv[env.id];
+    setDeletingEnvironment(true);
     try {
       await api.delete(`/api/projects/${projectId}/environments/${env.id}`, {
         data: reassignToEnvironmentId ? { reassignToEnvironmentId } : undefined,
       });
-      toast.success('Environment deleted');
+      notify('success', 'Workflow environment deleted.');
+      setEnvironmentToDelete(null);
       await loadEnvs();
       onUpdated();
     } catch (err: unknown) {
-      toast.error(
+      notify(
+        'error',
         (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
-          'Cannot delete environment with tickets'
+          'Environment could not be deleted.'
       );
+    } finally {
+      setDeletingEnvironment(false);
     }
   };
 
@@ -153,29 +183,32 @@ export default function ProjectSettingsModal({
     else ids.add(projectId);
     try {
       await api.put(`/api/users/${u.id}/projects`, { projectIds: Array.from(ids) });
-      toast.success('Membership updated');
+      notify('success', 'Project membership updated.');
       await loadUsers();
       onUpdated();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed');
+      notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project membership could not be updated.');
     }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
-      <div className="w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-6 space-y-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xl font-semibold">Project Settings</h2>
-          <button onClick={onClose} className="p-1 rounded hover:bg-slate-800 text-slate-400">
+    <div className="frame-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="frame-window frame-wide" role="dialog" aria-modal="true" aria-labelledby="project-settings-title" data-testid="project-settings-dialog">
+        <div className="frame-heading">
+          <div><span className="page-eyebrow">Workspace controls</span><h2 id="project-settings-title">Project settings</h2><p>Configure details, workflow stages, and project access.</p></div>
+          <button type="button" onClick={onClose} aria-label="Close project settings" className="icon-button">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex gap-2 border-b border-slate-800 pb-3">
+        <div className="flex gap-2 border-b border-slate-800 px-6 pb-3 pt-4" role="tablist" aria-label="Project settings">
           {(['general', 'environments', 'members'] as const).map((t) => (
             <button
               key={t}
+              type="button"
               onClick={() => setTab(t)}
+              role="tab"
+              aria-selected={tab === t}
               className={`rounded-lg px-3 py-1.5 text-sm capitalize ${
                 tab === t ? 'bg-emerald-500/15 text-emerald-300 font-medium' : 'text-slate-400 hover:bg-slate-800'
               }`}
@@ -185,20 +218,21 @@ export default function ProjectSettingsModal({
           ))}
         </div>
 
+        <div className="frame-content">
         {tab === 'general' && (
           <form onSubmit={saveGeneral} className="space-y-3">
-            <input
+            <label className="field-label">Project name<input
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-            />
-            <textarea
+              maxLength={120}
+            /></label>
+            <label className="field-label">Description<textarea
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-            />
+            maxLength={1000}
+            /></label>
             <button type="submit" className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950">
               Save Changes
             </button>
@@ -275,7 +309,7 @@ export default function ProjectSettingsModal({
                           </option>
                         ))}
                     </select>
-                    <button onClick={() => deleteEnv(env)} className="p-1 rounded text-rose-400 hover:bg-slate-800">
+                    <button type="button" onClick={() => setEnvironmentToDelete(env)} aria-label={`Delete ${env.name} environment`} className="p-1 rounded text-rose-400 hover:bg-slate-800" data-testid={`delete-environment-${env.id}`}>
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
@@ -311,7 +345,37 @@ export default function ProjectSettingsModal({
             })}
           </div>
         )}
-      </div>
+        </div>
+      </section>
+      {environmentToDelete && (
+        <div className="nested-frame-backdrop">
+          <section className="nested-frame" role="dialog" aria-modal="true" aria-labelledby="delete-environment-title" data-testid="delete-environment-dialog">
+            <span className="grid h-10 w-10 place-items-center rounded-xl bg-rose-50 text-rose-600"><Trash2 size={18} /></span>
+            <h2 id="delete-environment-title" className="mt-4 text-lg font-semibold">Delete {environmentToDelete.name}?</h2>
+            <p className="mt-2 text-sm text-slate-400">If tickets use this workflow stage, choose where they should move before continuing.</p>
+            <label className="field-label mt-4">Move existing tickets to
+              <select
+                aria-label="Reassign tickets to environment"
+                value={reassignTargetByEnv[environmentToDelete.id] ?? ''}
+                onChange={(event) => setReassignTargetByEnv((previous) => ({
+                  ...previous,
+                  [environmentToDelete.id]: Number(event.target.value),
+                }))}
+                data-testid="environment-reassignment"
+              >
+                <option value="">Choose a destination</option>
+                {envs.filter((environment) => environment.id !== environmentToDelete.id).map((environment) => (
+                  <option key={environment.id} value={environment.id}>{environment.name}</option>
+                ))}
+              </select>
+            </label>
+            <div className="frame-footer -mx-5 -mb-5 mt-6">
+              <button type="button" onClick={() => setEnvironmentToDelete(null)} disabled={deletingEnvironment} className="rounded-lg border border-slate-700 px-4 py-2 text-sm">Keep environment</button>
+              <button type="button" onClick={() => void deleteEnv(environmentToDelete)} disabled={deletingEnvironment} className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" data-testid="confirm-delete-environment">{deletingEnvironment ? 'Deleting…' : 'Delete environment'}</button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

@@ -15,11 +15,12 @@ function DraggableCard({ ticket, onOpen }: { ticket: TicketRow; onOpen: (t: Tick
   return (
     <div
       ref={setNodeRef}
+      data-testid={`kanban-ticket-${ticket.id}`}
       style={style}
       {...listeners}
       {...attributes}
       onClick={() => onOpen(ticket)}
-      className={`rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2 cursor-grab active:cursor-grabbing ${
+      className={`kanban-ticket rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2 cursor-grab active:cursor-grabbing ${
         isDragging ? 'opacity-60 ring-2 ring-emerald-400' : 'hover:border-slate-700'
       }`}
     >
@@ -67,7 +68,8 @@ function DroppableColumn({
   return (
     <div
       ref={setNodeRef}
-      className={`w-72 shrink-0 rounded-xl border bg-slate-900/90 p-3 flex flex-col gap-2.5 max-h-[72vh] ${
+      data-testid={`kanban-column-${env.id}`}
+      className={`kanban-column w-72 shrink-0 rounded-xl border bg-slate-900/90 p-3 flex flex-col gap-2.5 max-h-[72vh] ${
         isOver ? 'border-emerald-400' : 'border-slate-800'
       }`}
     >
