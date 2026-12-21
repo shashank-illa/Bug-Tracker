@@ -12,6 +12,7 @@ import { projectsRouter } from './routes/projects.js';
 import { environmentsRouter } from './routes/environments.js';
 import { ticketsRouter } from './routes/tickets.js';
 import { dashboardRouter } from './routes/dashboard.js';
+import { sprintsRouter } from './routes/sprints.js';
 
 dotenv.config();
 
@@ -26,8 +27,10 @@ const allowedOrigins = Array.from(
   new Set([
     'http://localhost:5173',
     'http://localhost:5174',
+    'http://localhost:4173',
     'http://127.0.0.1:5173',
     'http://127.0.0.1:5174',
+    'http://127.0.0.1:4173',
     ...envOrigins,
   ])
 );
@@ -77,6 +80,7 @@ app.use('/api/users', usersRouter);
 app.use('/api/projects', projectsRouter);
 app.use('/api/projects/:projectId/environments', environmentsRouter);
 app.use('/api/projects/:projectId/tickets', ticketsRouter);
+app.use('/api/projects/:projectId/sprints', sprintsRouter);
 app.use('/api', dashboardRouter);
 
 app.use(notFoundHandler);

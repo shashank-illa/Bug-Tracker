@@ -6,6 +6,7 @@ import {
   boolean,
   integer,
   timestamp,
+  date,
   jsonb,
   uniqueIndex,
   index,
@@ -31,6 +32,7 @@ export const ticketPriorityEnum = pgEnum('ticket_priority', [
   'Medium (P2)',
   'Low (P3)',
 ]);
+export const sprintStateEnum = pgEnum('sprint_state', ['PLANNED', 'ACTIVE', 'COMPLETED']);
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -70,6 +72,24 @@ export const projects = pgTable('projects', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const sprints = pgTable(
+  'sprints',
+  {
+    id: serial('id').primaryKey(),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    goal: text('goal').notNull().default(''),
+    startDate: date('start_date', { mode: 'string' }).notNull(),
+    endDate: date('end_date', { mode: 'string' }).notNull(),
+    state: sprintStateEnum('state').notNull().default('PLANNED'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('sprints_project_idx').on(table.projectId)]
+);
 
 export const projectMembers = pgTable(
   'project_members',
@@ -117,6 +137,7 @@ export const tickets = pgTable(
     projectId: integer('project_id')
       .notNull()
       .references(() => projects.id, { onDelete: 'cascade' }),
+    sprintId: integer('sprint_id').references(() => sprints.id, { onDelete: 'set null' }),
     testCaseKey: text('test_case_key').notNull(),
     type: ticketTypeEnum('type').notNull(),
     title: text('title').notNull(),
@@ -143,6 +164,7 @@ export const tickets = pgTable(
   (table) => [
     uniqueIndex('tickets_project_key_uq').on(table.projectId, table.testCaseKey),
     index('tickets_project_env_idx').on(table.projectId, table.environmentId),
+    index('tickets_sprint_idx').on(table.sprintId),
     index('tickets_assignee_idx').on(table.assigneeId),
   ]
 );
