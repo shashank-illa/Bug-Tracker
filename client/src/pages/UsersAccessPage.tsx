@@ -1,7 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, ShieldCheck, UserPlus, UsersRound, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { useFeedback } from '../context/FeedbackContext';
+import { queryKeys } from '../lib/queryKeys';
 
 interface UserRow {
   id: number;
@@ -19,11 +22,26 @@ interface ProjectOption {
 }
 
 export default function UsersAccessPage() {
+  const { user } = useAuth();
+  const userId = user?.id ?? 0;
   const { notify } = useFeedback();
-  const [users, setUsers] = useState<UserRow[]>([]);
-  const [projects, setProjects] = useState<ProjectOption[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const usersQuery = useQuery({
+    queryKey: queryKeys.users(userId),
+    queryFn: async () => (await api.get<{ users: UserRow[] }>('/api/users')).data.users,
+    enabled: Boolean(user?.id),
+  });
+  const projectsQuery = useQuery({
+    queryKey: queryKeys.projects(userId),
+    queryFn: async () => (await api.get<{ projects: ProjectOption[] }>('/api/projects')).data.projects,
+    enabled: Boolean(user?.id),
+  });
+  const users = usersQuery.data ?? [];
+  const projects = projectsQuery.data ?? [];
+  const loading = usersQuery.isPending || projectsQuery.isPending;
+  const loadError = usersQuery.isError || projectsQuery.isError
+    ? 'People and project access could not be loaded.'
+    : null;
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -34,41 +52,12 @@ export default function UsersAccessPage() {
   const [resetting, setResetting] = useState(false);
 
   const load = async () => {
-    try {
-      const [usersResponse, projectsResponse] = await Promise.all([
-        api.get<{ users: UserRow[] }>('/api/users'),
-        api.get<{ projects: ProjectOption[] }>('/api/projects'),
-      ]);
-      setUsers(usersResponse.data.users);
-      setProjects(projectsResponse.data.projects);
-      setLoadError(null);
-    } catch {
-      setLoadError('People and project access could not be loaded.');
-    } finally {
-      setLoading(false);
-    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.users(userId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects(userId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(userId) }),
+    ]);
   };
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      api.get<{ users: UserRow[] }>('/api/users'),
-      api.get<{ projects: ProjectOption[] }>('/api/projects'),
-    ])
-      .then(([usersResponse, projectsResponse]) => {
-        if (!active) return;
-        setUsers(usersResponse.data.users);
-        setProjects(projectsResponse.data.projects);
-        setLoadError(null);
-      })
-      .catch(() => {
-        if (active) setLoadError('People and project access could not be loaded.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     if (!resetTarget) return;

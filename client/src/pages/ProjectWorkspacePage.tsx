@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import { Download, Kanban, List, Milestone, Plus, Search, Settings } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useFeedback } from '../context/FeedbackContext';
+import { queryKeys } from '../lib/queryKeys';
 import ProjectSettingsModal from '../components/ProjectSettingsModal';
 import ProjectSprintsPanel from '../components/ProjectSprintsPanel';
 import CreateTicketModal from '../components/CreateTicketModal';
@@ -37,42 +39,38 @@ export default function ProjectWorkspacePage() {
   const { projectId } = useParams();
   const { user } = useAuth();
   const { notify } = useFeedback();
+  const queryClient = useQueryClient();
   const numericId = Number(projectId);
-
-  const [project, setProject] = useState<ProjectDetail | null>(null);
-  const [members, setMembers] = useState<MemberItem[]>([]);
-  const [envs, setEnvs] = useState<EnvItem[]>([]);
-  const [tickets, setTickets] = useState<TicketRow[]>([]);
-  const [totalTickets, setTotalTickets] = useState(0);
-  const [loadingTickets, setLoadingTickets] = useState(true);
-  const [hasLoadedTickets, setHasLoadedTickets] = useState(false);
-  const [ticketLoadError, setTicketLoadError] = useState<string | null>(null);
+  const userId = user?.id ?? 0;
+  const validProjectId = Number.isInteger(numericId) && numericId > 0;
+  const projectQuery = useQuery({
+    queryKey: queryKeys.project(userId, numericId),
+    queryFn: async () => {
+      const response = await api.get<{ project: ProjectDetail; members: MemberItem[] }>(
+        `/api/projects/${numericId}`
+      );
+      return response.data;
+    },
+    enabled: Boolean(user?.id) && validProjectId,
+  });
+  const environmentsQuery = useQuery({
+    queryKey: queryKeys.environments(userId, numericId),
+    queryFn: async () =>
+      (await api.get<{ environments: EnvItem[] }>(`/api/projects/${numericId}/environments`)).data.environments,
+    enabled: Boolean(user?.id) && validProjectId,
+  });
+  const project = projectQuery.data?.project ?? null;
+  const members = projectQuery.data?.members ?? [];
+  const envs = environmentsQuery.data ?? [];
   const [viewMode, setViewMode] = useState<'list' | 'board'>('list');
   const [filters, setFilters] = useState<TicketFilters>(DEFAULT_FILTERS);
   const [draftFilters, setDraftFilters] = useState<TicketFilters>(DEFAULT_FILTERS);
   const [workspaceView, setWorkspaceView] = useState<'tickets' | 'sprints'>('tickets');
-  const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedTicket, setSelectedTicket] = useState<TicketRow | null>(null);
-
-  const loadProjectMeta = useCallback(async () => {
-    if (!Number.isInteger(numericId) || numericId <= 0) return;
-    try {
-      const [pRes, eRes] = await Promise.all([
-        api.get<{ project: ProjectDetail; members: MemberItem[] }>(`/api/projects/${numericId}`),
-        api.get<{ environments: EnvItem[] }>(`/api/projects/${numericId}/environments`),
-      ]);
-      setProject(pRes.data.project);
-      setMembers(pRes.data.members);
-      setEnvs(eRes.data.environments);
-      setError(null);
-    } catch (err: unknown) {
-      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project details could not be loaded.');
-    }
-  }, [numericId]);
 
   const buildFilterParams = useCallback(() => {
     const params = new URLSearchParams();
@@ -89,9 +87,7 @@ export default function ProjectWorkspacePage() {
     return params;
   }, [filters]);
 
-  const loadTickets = useCallback(async () => {
-    if (!Number.isInteger(numericId) || numericId <= 0) return;
-    setLoadingTickets(true);
+  const ticketParams = useMemo(() => {
     const params: Record<string, string | number | boolean> = {
       page: viewMode === 'board' ? 1 : filters.page,
       pageSize: viewMode === 'board' ? 200 : filters.pageSize,
@@ -105,83 +101,49 @@ export default function ProjectWorkspacePage() {
     if (filters.type) params.type = filters.type;
     if (filters.assignedToMe) params.assignedToMe = true;
     else if (filters.assigneeId) params.assigneeId = filters.assigneeId;
+    return params;
+  }, [filters, viewMode]);
 
-    try {
-      const res = await api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
+  const ticketsCacheKey = queryKeys.tickets(userId, numericId, ticketParams);
+  const ticketsQuery = useQuery({
+    queryKey: ticketsCacheKey,
+    queryFn: async () =>
+      (await api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
         `/api/projects/${numericId}/tickets`,
-        { params }
-      );
-      setTickets(res.data.tickets);
-      setTotalTickets(res.data.pagination.total);
-      setTicketLoadError(null);
-    } catch {
-      setTicketLoadError('Tickets could not be loaded. Check your connection and try again.');
-    } finally {
-      setLoadingTickets(false);
-      setHasLoadedTickets(true);
-    }
-  }, [numericId, filters, viewMode]);
+        { params: ticketParams }
+      )).data,
+    enabled: Boolean(project && user?.id) && validProjectId,
+  });
+  const tickets = ticketsQuery.data?.tickets ?? [];
+  const totalTickets = ticketsQuery.data?.pagination.total ?? 0;
+  const loadingTickets = ticketsQuery.isFetching;
+  const hasLoadedTickets = ticketsQuery.data !== undefined;
+  const ticketLoadError = ticketsQuery.isError
+    ? 'Tickets could not be loaded. Check your connection and try again.'
+    : null;
+  const error =
+    (projectQuery.isError && !projectQuery.data) ||
+    (environmentsQuery.isError && !environmentsQuery.data)
+    ? 'Project details could not be loaded.'
+    : null;
 
-  useEffect(() => {
-    if (!Number.isInteger(numericId) || numericId <= 0) return;
-    let active = true;
-    Promise.all([
-      api.get<{ project: ProjectDetail; members: MemberItem[] }>(`/api/projects/${numericId}`),
-      api.get<{ environments: EnvItem[] }>(`/api/projects/${numericId}/environments`),
-    ])
-      .then(([projectResponse, environmentResponse]) => {
-        if (!active) return;
-        setProject(projectResponse.data.project);
-        setMembers(projectResponse.data.members);
-        setEnvs(environmentResponse.data.environments);
-        setError(null);
-      })
-      .catch((err: unknown) => {
-        if (active) {
-          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project details could not be loaded.');
-        }
-      });
-    return () => { active = false; };
-  }, [numericId]);
+  const loadProjectMeta = useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.project(userId, numericId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.environments(userId, numericId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects(userId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.ticketsPrefix(userId, numericId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(userId) }),
+    ]);
+  }, [numericId, queryClient, userId]);
 
-  useEffect(() => {
-    if (!project || !Number.isInteger(numericId) || numericId <= 0) return;
-    let active = true;
-    const params: Record<string, string | number | boolean> = {
-      page: viewMode === 'board' ? 1 : filters.page,
-      pageSize: viewMode === 'board' ? 200 : filters.pageSize,
-      sortBy: filters.sortBy,
-      sortDir: filters.sortDir,
-    };
-    if (filters.q.trim()) params.q = filters.q.trim();
-    if (filters.environmentId) params.environmentId = filters.environmentId;
-    if (filters.severity) params.severity = filters.severity;
-    if (filters.priority) params.priority = filters.priority;
-    if (filters.type) params.type = filters.type;
-    if (filters.assignedToMe) params.assignedToMe = true;
-    else if (filters.assigneeId) params.assigneeId = filters.assigneeId;
-
-    api.get<{ tickets: TicketRow[]; pagination: { total: number } }>(
-      `/api/projects/${numericId}/tickets`,
-      { params }
-    )
-      .then((response) => {
-        if (!active) return;
-        setTickets(response.data.tickets);
-        setTotalTickets(response.data.pagination.total);
-        setTicketLoadError(null);
-      })
-      .catch(() => {
-        if (active) setTicketLoadError('Tickets could not be loaded. Check your connection and try again.');
-      })
-      .finally(() => {
-        if (active) {
-          setLoadingTickets(false);
-          setHasLoadedTickets(true);
-        }
-      });
-    return () => { active = false; };
-  }, [project, numericId, filters, viewMode]);
+  const loadTickets = useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.ticketsPrefix(userId, numericId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(userId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.assignedTickets(userId) }),
+    ]);
+  }, [numericId, queryClient, userId]);
 
   const handleExportCsv = async () => {
     if (!project) return;
@@ -215,29 +177,36 @@ export default function ProjectWorkspacePage() {
   };
 
   const handleMoveTicket = async (ticketId: number, targetEnvId: number) => {
-    const snapshot = tickets;
+    const snapshot = ticketsQuery.data;
     const targetEnv = envs.find((e) => e.id === targetEnvId);
     if (!targetEnv) return;
 
-    setTickets((prev) =>
-      prev.map((t) =>
-        t.id === ticketId
-          ? {
-              ...t,
-              environmentId: targetEnv.id,
-              environmentName: targetEnv.name,
-              environmentColor: targetEnv.color,
-              reopenCount: targetEnv.isReopenStatus ? t.reopenCount + 1 : t.reopenCount,
-            }
-          : t
-      )
+    queryClient.setQueryData(ticketsCacheKey, (previous: typeof snapshot) =>
+      previous
+        ? {
+            ...previous,
+            tickets: previous.tickets.map((ticket) =>
+              ticket.id === ticketId
+                ? {
+                    ...ticket,
+                    environmentId: targetEnv.id,
+                    environmentName: targetEnv.name,
+                    environmentColor: targetEnv.color,
+                    reopenCount: targetEnv.isReopenStatus
+                      ? ticket.reopenCount + 1
+                      : ticket.reopenCount,
+                  }
+                : ticket
+            ),
+          }
+        : previous
     );
 
     try {
       await api.patch(`/api/projects/${numericId}/tickets/${ticketId}/move`, { environmentId: targetEnvId });
       await loadTickets();
     } catch (err: unknown) {
-      setTickets(snapshot);
+      if (snapshot) queryClient.setQueryData(ticketsCacheKey, snapshot);
       notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Ticket could not be moved.');
     }
   };
@@ -253,7 +222,6 @@ export default function ProjectWorkspacePage() {
   };
 
   const applyFilters = () => {
-    setLoadingTickets(true);
     setFilters((current) => ({
       ...draftFilters,
       sortBy: current.sortBy,
@@ -264,13 +232,11 @@ export default function ProjectWorkspacePage() {
   };
 
   const updateAppliedFilters = (patch: Partial<TicketFilters>) => {
-    setLoadingTickets(true);
     setFilters((current) => ({ ...current, ...patch }));
   };
 
   const clearFilters = () => {
     setDraftFilters(DEFAULT_FILTERS);
-    setLoadingTickets(true);
     setFilters(DEFAULT_FILTERS);
   };
 
@@ -364,7 +330,7 @@ export default function ProjectWorkspacePage() {
           {workspaceView === 'tickets' && <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
             <button
               type="button"
-              onClick={() => { setLoadingTickets(true); setViewMode('board'); }}
+              onClick={() => setViewMode('board')}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs ${
                 viewMode === 'board' ? 'bg-slate-800 text-emerald-300' : 'text-slate-400'
               }`}
@@ -375,7 +341,7 @@ export default function ProjectWorkspacePage() {
             </button>
             <button
               type="button"
-              onClick={() => { setLoadingTickets(true); setViewMode('list'); }}
+              onClick={() => setViewMode('list')}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs ${
                 viewMode === 'list' ? 'bg-slate-800 text-emerald-300' : 'text-slate-400'
               }`}
@@ -472,9 +438,14 @@ export default function ProjectWorkspacePage() {
         ) : null}
       </div>
 
-      {!hasLoadedTickets ? (
+      {!hasLoadedTickets && loadingTickets ? (
         <div className="ticket-initial-loading" aria-label="Loading tickets" aria-busy="true" data-testid="tickets-loading">
           {[1, 2, 3].map((item) => <div key={item} className="skeleton h-16" />)}
+        </div>
+      ) : !hasLoadedTickets && ticketLoadError ? (
+        <div className="inline-notice" data-kind="error" role="alert">
+          <div className="notice-copy">{ticketLoadError}</div>
+          <button type="button" onClick={() => void loadTickets()}>Try again</button>
         </div>
       ) : viewMode === 'list' ? (
         <TicketListView

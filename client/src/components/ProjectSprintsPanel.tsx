@@ -1,7 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, Check, CircleDot, Clock3, ListTodo, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { useFeedback } from '../context/FeedbackContext';
+import { queryKeys } from '../lib/queryKeys';
 
 type SprintState = 'PLANNED' | 'ACTIVE' | 'COMPLETED';
 
@@ -59,10 +62,18 @@ function responseError(error: unknown, fallback: string) {
 }
 
 export default function ProjectSprintsPanel({ projectId }: Props) {
+  const { user } = useAuth();
   const { notify } = useFeedback();
-  const [sprints, setSprints] = useState<Sprint[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const sprintsQuery = useQuery({
+    queryKey: queryKeys.sprints(user?.id ?? 0, projectId),
+    queryFn: async () =>
+      (await api.get<{ sprints: Sprint[] }>(`/api/projects/${projectId}/sprints`)).data.sprints,
+    enabled: Boolean(user?.id),
+  });
+  const sprints = sprintsQuery.data ?? [];
+  const loading = sprintsQuery.isPending;
+  const loadError = sprintsQuery.isError ? 'Sprints could not be loaded.' : null;
   const [editorSprint, setEditorSprint] = useState<Sprint | null>(null);
   const [managingSprint, setManagingSprint] = useState<Sprint | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Sprint | null>(null);
@@ -70,34 +81,8 @@ export default function ProjectSprintsPanel({ projectId }: Props) {
   const [deleting, setDeleting] = useState(false);
 
   const loadSprints = async () => {
-    setLoading(true);
-    try {
-      const response = await api.get<{ sprints: Sprint[] }>(`/api/projects/${projectId}/sprints`);
-      setSprints(response.data.sprints);
-      setLoadError(null);
-    } catch (error) {
-      setLoadError(responseError(error, 'Sprints could not be loaded.'));
-    } finally {
-      setLoading(false);
-    }
+    await queryClient.invalidateQueries({ queryKey: queryKeys.sprints(user?.id ?? 0, projectId) });
   };
-
-  useEffect(() => {
-    let active = true;
-    api.get<{ sprints: Sprint[] }>(`/api/projects/${projectId}/sprints`)
-      .then((response) => {
-        if (!active) return;
-        setSprints(response.data.sprints);
-        setLoadError(null);
-      })
-      .catch((error: unknown) => {
-        if (active) setLoadError(responseError(error, 'Sprints could not be loaded.'));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, [projectId]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -358,50 +343,40 @@ function SprintTasksModal({
   onClose: () => void;
   onChanged: () => Promise<void>;
 }) {
+  const { user } = useAuth();
   const { notify } = useFeedback();
-  const [assigned, setAssigned] = useState<SprintTask[]>([]);
-  const [unassigned, setUnassigned] = useState<SprintTask[]>([]);
+  const queryClient = useQueryClient();
+  const assignedTasksQuery = useQuery({
+    queryKey: queryKeys.sprintTasks(user?.id ?? 0, projectId, sprint.id),
+    queryFn: async () =>
+      (await api.get<{ tickets: SprintTask[] }>(`/api/projects/${projectId}/sprints/${sprint.id}/tasks`)).data.tickets,
+    enabled: Boolean(user?.id),
+  });
+  const unassignedTasksQuery = useQuery({
+    queryKey: queryKeys.unassignedSprintTasks(user?.id ?? 0, projectId),
+    queryFn: async () =>
+      (await api.get<{ tickets: SprintTask[] }>(`/api/projects/${projectId}/sprints/unassigned-tasks`)).data.tickets,
+    enabled: Boolean(user?.id),
+  });
+  const assigned = assignedTasksQuery.data ?? [];
+  const unassigned = unassignedTasksQuery.data ?? [];
   const [selectedTaskId, setSelectedTaskId] = useState('');
-  const [loading, setLoading] = useState(true);
+  const loading = assignedTasksQuery.isPending || unassignedTasksQuery.isPending;
   const [updatingTaskId, setUpdatingTaskId] = useState<number | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadError = assignedTasksQuery.isError || unassignedTasksQuery.isError
+    ? 'Sprint tasks could not be loaded.'
+    : null;
 
   const loadTasks = async () => {
-    try {
-      const [assignedResponse, unassignedResponse] = await Promise.all([
-        api.get<{ tickets: SprintTask[] }>(`/api/projects/${projectId}/sprints/${sprint.id}/tasks`),
-        api.get<{ tickets: SprintTask[] }>(`/api/projects/${projectId}/sprints/unassigned-tasks`),
-      ]);
-      setAssigned(assignedResponse.data.tickets);
-      setUnassigned(unassignedResponse.data.tickets);
-      setLoadError(null);
-    } catch (error) {
-      setLoadError(responseError(error, 'Sprint tasks could not be loaded.'));
-    } finally {
-      setLoading(false);
-    }
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.sprintTasks(user?.id ?? 0, projectId, sprint.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.unassignedSprintTasks(user?.id ?? 0, projectId),
+      }),
+    ]);
   };
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      api.get<{ tickets: SprintTask[] }>(`/api/projects/${projectId}/sprints/${sprint.id}/tasks`),
-      api.get<{ tickets: SprintTask[] }>(`/api/projects/${projectId}/sprints/unassigned-tasks`),
-    ])
-      .then(([assignedResponse, unassignedResponse]) => {
-        if (!active) return;
-        setAssigned(assignedResponse.data.tickets);
-        setUnassigned(unassignedResponse.data.tickets);
-        setLoadError(null);
-      })
-      .catch((error: unknown) => {
-        if (active) setLoadError(responseError(error, 'Sprint tasks could not be loaded.'));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, [projectId, sprint.id]);
 
   const assignTask = async () => {
     const taskId = Number(selectedTaskId);

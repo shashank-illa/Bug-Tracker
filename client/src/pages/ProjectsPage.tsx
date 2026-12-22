@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, FolderKanban, Layers3, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useFeedback } from '../context/FeedbackContext';
+import { queryKeys } from '../lib/queryKeys';
 
 interface Project {
   id: number;
@@ -14,10 +16,19 @@ interface Project {
 
 export default function ProjectsPage() {
   const { user } = useAuth();
+  const userId = user?.id ?? 0;
   const { notify } = useFeedback();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const projectsQuery = useQuery({
+    queryKey: queryKeys.projects(userId),
+    queryFn: async () => (await api.get<{ projects: Project[] }>('/api/projects')).data.projects,
+    enabled: Boolean(user?.id),
+  });
+  const projects = projectsQuery.data ?? [];
+  const loading = projectsQuery.isPending;
+  const loadError = projectsQuery.isError
+    ? 'Projects could not be loaded. Please try again.'
+    : null;
   const [showCreate, setShowCreate] = useState(false);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
@@ -27,33 +38,8 @@ export default function ProjectsPage() {
   const [deleting, setDeleting] = useState(false);
 
   const load = async () => {
-    try {
-      const response = await api.get<{ projects: Project[] }>('/api/projects');
-      setProjects(response.data.projects);
-      setLoadError(null);
-    } catch {
-      setLoadError('Projects could not be loaded. Please try again.');
-    } finally {
-      setLoading(false);
-    }
+    await projectsQuery.refetch();
   };
-
-  useEffect(() => {
-    let active = true;
-    api.get<{ projects: Project[] }>('/api/projects')
-      .then((response) => {
-        if (!active) return;
-        setProjects(response.data.projects);
-        setLoadError(null);
-      })
-      .catch(() => {
-        if (active) setLoadError('Projects could not be loaded. Please try again.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     if (!showCreate && !deleteTarget) return;
@@ -76,7 +62,10 @@ export default function ProjectsPage() {
       setProjectKey('');
       setDescription('');
       setShowCreate(false);
-      await load();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(userId) }),
+      ]);
     } catch (error: unknown) {
       notify('error', (error as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project could not be created.');
     } finally {
@@ -91,7 +80,11 @@ export default function ProjectsPage() {
       await api.delete(`/api/projects/${deleteTarget.id}`);
       notify('success', `${deleteTarget.name} was deleted.`);
       setDeleteTarget(null);
-      await load();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects(userId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(userId) }),
+      ]);
+      queryClient.removeQueries({ queryKey: queryKeys.project(userId, deleteTarget.id) });
     } catch (error: unknown) {
       notify('error', (error as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Project could not be deleted.');
     } finally {

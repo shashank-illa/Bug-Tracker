@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, CheckSquare2, CircleAlert } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import { queryKeys } from '../lib/queryKeys';
 
 interface AssignedTicket {
   id: number;
@@ -20,21 +22,17 @@ interface AssignedTicket {
 }
 
 export default function MyTicketsPage() {
-  const [tickets, setTickets] = useState<AssignedTicket[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = () => {
-    api.get<{ tickets: AssignedTicket[] }>('/api/tickets/assigned-to-me')
-      .then((response) => {
-        setTickets(response.data.tickets);
-        setError(null);
-      })
-      .catch(() => setError('Your assigned tickets could not be loaded. Please try again.'))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => { load(); }, []);
+  const { user } = useAuth();
+  const ticketsQuery = useQuery({
+    queryKey: queryKeys.assignedTickets(user?.id ?? 0),
+    queryFn: async () => (await api.get<{ tickets: AssignedTicket[] }>('/api/tickets/assigned-to-me')).data.tickets,
+    enabled: Boolean(user?.id),
+  });
+  const tickets = ticketsQuery.data ?? [];
+  const loading = ticketsQuery.isPending;
+  const error = ticketsQuery.isError
+    ? 'Your assigned tickets could not be loaded. Please try again.'
+    : null;
 
   return (
     <div className="page-stack" data-testid="my-tickets-page">
@@ -47,7 +45,7 @@ export default function MyTicketsPage() {
         <div className="my-ticket-total"><CheckSquare2 size={16} /><strong>{loading ? '…' : tickets.length}</strong><span>assigned</span></div>
       </header>
 
-      {error && <div className="inline-notice" data-kind="error" role="alert"><div className="notice-copy"><strong>Couldn’t load your queue</strong>{error}</div><button type="button" onClick={load} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs">Try again</button></div>}
+      {error && <div className="inline-notice" data-kind="error" role="alert"><div className="notice-copy"><strong>Couldn’t load your queue</strong>{error}</div><button type="button" onClick={() => void ticketsQuery.refetch()} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs">Try again</button></div>}
 
       {loading ? (
         <div className="panel grid gap-3" aria-label="Loading assigned tickets" aria-busy="true">

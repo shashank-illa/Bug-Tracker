@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useFeedback } from '../context/FeedbackContext';
+import { queryKeys } from '../lib/queryKeys';
 import type { EnvItem, MemberItem, TestStep, TicketPriority, TicketRow, TicketSeverity } from '../types/workspace';
 
 interface CommentItem {
@@ -41,7 +43,28 @@ export default function TicketDetailModal({
 }: Props) {
   const { user } = useAuth();
   const { notify } = useFeedback();
+  const queryClient = useQueryClient();
+  const userId = user?.id ?? 0;
   const assignees = members.filter((m) => m.isActive && (m.role === 'DEV' || m.role === 'QA'));
+  const commentsQuery = useQuery({
+    queryKey: queryKeys.ticketComments(userId, projectId, ticket.id),
+    queryFn: async () =>
+      (await api.get<{ comments: CommentItem[] }>(
+        `/api/projects/${projectId}/tickets/${ticket.id}/comments`
+      )).data.comments,
+    enabled: Boolean(user?.id),
+  });
+  const activityQuery = useQuery({
+    queryKey: queryKeys.ticketActivity(userId, projectId, ticket.id),
+    queryFn: async () =>
+      (await api.get<{ activity: ActivityItem[] }>(
+        `/api/projects/${projectId}/tickets/${ticket.id}/activity`
+      )).data.activity,
+    enabled: Boolean(user?.id),
+  });
+  const comments = commentsQuery.data ?? [];
+  const activity = activityQuery.data ?? [];
+  const loadingMeta = commentsQuery.isPending || activityQuery.isPending;
 
   const [title, setTitle] = useState(ticket.title);
   const [description, setDescription] = useState(ticket.description);
@@ -56,9 +79,7 @@ export default function TicketDetailModal({
   const [assigneeId, setAssigneeId] = useState<string>(ticket.assigneeId ? String(ticket.assigneeId) : '');
   const [reopenCount, setReopenCount] = useState(ticket.reopenCount);
 
-  const [comments, setComments] = useState<CommentItem[]>([]);
   const [commentBody, setCommentBody] = useState('');
-  const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [showActivity, setShowActivity] = useState(true);
   const [failureFrameOpen, setFailureFrameOpen] = useState(false);
   const [failureNote, setFailureNote] = useState('');
@@ -66,42 +87,23 @@ export default function TicketDetailModal({
   const [saving, setSaving] = useState(false);
   const [postingComment, setPostingComment] = useState(false);
   const [deletingTicket, setDeletingTicket] = useState(false);
-  const [loadingMeta, setLoadingMeta] = useState(true);
 
   const loadMeta = useCallback(async () => {
-    try {
-      const [cRes, aRes] = await Promise.all([
-        api.get<{ comments: CommentItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/comments`),
-        api.get<{ activity: ActivityItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/activity`),
-      ]);
-      setComments(cRes.data.comments);
-      setActivity(aRes.data.activity);
-    } catch {
-      notify('error', 'Ticket comments and activity could not be loaded.');
-    } finally {
-      setLoadingMeta(false);
-    }
-  }, [projectId, ticket.id, notify]);
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.ticketComments(userId, projectId, ticket.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.ticketActivity(userId, projectId, ticket.id),
+      }),
+    ]);
+  }, [projectId, queryClient, ticket.id, userId]);
 
   useEffect(() => {
-    let active = true;
-    Promise.all([
-      api.get<{ comments: CommentItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/comments`),
-      api.get<{ activity: ActivityItem[] }>(`/api/projects/${projectId}/tickets/${ticket.id}/activity`),
-    ])
-      .then(([commentsResponse, activityResponse]) => {
-        if (!active) return;
-        setComments(commentsResponse.data.comments);
-        setActivity(activityResponse.data.activity);
-      })
-      .catch(() => {
-        if (active) notify('error', 'Ticket comments and activity could not be loaded.');
-      })
-      .finally(() => {
-        if (active) setLoadingMeta(false);
-      });
-    return () => { active = false; };
-  }, [projectId, ticket.id, notify]);
+    if (commentsQuery.isError || activityQuery.isError) {
+      notify('error', 'Ticket comments and activity could not be loaded.');
+    }
+  }, [activityQuery.isError, commentsQuery.isError, notify]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -187,6 +189,12 @@ export default function TicketDetailModal({
     try {
       await api.delete(`/api/projects/${projectId}/tickets/${ticket.id}`);
       notify('success', `${ticket.testCaseKey} was deleted.`);
+      queryClient.removeQueries({
+        queryKey: queryKeys.ticketComments(userId, projectId, ticket.id),
+      });
+      queryClient.removeQueries({
+        queryKey: queryKeys.ticketActivity(userId, projectId, ticket.id),
+      });
       onChanged();
       onClose();
     } catch (err: unknown) {

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, CircleAlert, FolderKanban, ListChecks, RotateCcw, UsersRound } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { queryKeys } from '../lib/queryKeys';
 
 interface Summary {
   role: 'ADMIN' | 'DEV' | 'QA';
@@ -33,24 +34,16 @@ const activityLabel = (action: string) =>
 
 export default function DashboardPage() {
   const { user } = useAuth();
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    api.get<Summary>('/api/dashboard/summary')
-      .then((response) => {
-        if (active) setSummary(response.data);
-      })
-      .catch(() => {
-        if (active) setError('We could not load workspace metrics. Refresh to try again.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, []);
+  const summaryQuery = useQuery({
+    queryKey: queryKeys.dashboard(user?.id ?? 0),
+    queryFn: async () => (await api.get<Summary>('/api/dashboard/summary')).data,
+    enabled: Boolean(user?.id),
+  });
+  const summary = summaryQuery.data ?? null;
+  const loading = summaryQuery.isPending;
+  const error = summaryQuery.isError && !summary
+    ? 'We could not load workspace metrics. Refresh to try again.'
+    : null;
 
   if (loading) {
     return (

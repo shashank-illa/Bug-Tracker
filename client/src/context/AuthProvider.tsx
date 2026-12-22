@@ -1,40 +1,35 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { AuthContext, type AuthUser } from './AuthContext';
+import { queryKeys } from '../lib/queryKeys';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const authQuery = useQuery({
+    queryKey: queryKeys.authMe,
+    queryFn: async () => {
+      try {
+        const response = await api.get<{ user: AuthUser }>('/api/auth/me');
+        return response.data.user;
+      } catch {
+        return null;
+      }
+    },
+    staleTime: Infinity,
+    retry: false,
+  });
+  const user = authQuery.data ?? null;
+  const loading = authQuery.isPending;
 
-  const refreshMe = useCallback(async () => {
-    try {
-      const response = await api.get<{ user: AuthUser }>('/api/auth/me');
-      setUser(response.data.user);
-    } catch {
-      setUser(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    api.get<{ user: AuthUser }>('/api/auth/me')
-      .then((response) => {
-        if (active) setUser(response.data.user);
-      })
-      .catch(() => {
-        if (active) setUser(null);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, []);
+  const refreshMe = async () => {
+    await authQuery.refetch();
+  };
 
   const login = async (email: string, password: string) => {
     const response = await api.post<{ user: AuthUser }>('/api/auth/login', { email, password });
-    setUser(response.data.user);
+    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+    queryClient.setQueryData(queryKeys.authMe, response.data.user);
     return response.data.user;
   };
 
@@ -42,7 +37,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api.post('/api/auth/logout');
     } finally {
-      setUser(null);
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+      queryClient.setQueryData(queryKeys.authMe, null);
     }
   };
 

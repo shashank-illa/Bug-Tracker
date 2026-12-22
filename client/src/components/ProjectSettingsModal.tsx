@@ -1,7 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { useFeedback } from '../context/FeedbackContext';
+import { queryKeys } from '../lib/queryKeys';
 
 interface EnvItem {
   id: number;
@@ -47,46 +50,46 @@ export default function ProjectSettingsModal({
   onClose,
   onUpdated,
 }: Props) {
+  const { user } = useAuth();
   const { notify } = useFeedback();
+  const queryClient = useQueryClient();
   const [tab, setTab] = useState<'general' | 'environments' | 'members'>('environments');
   const [name, setName] = useState(projectName);
   const [description, setDescription] = useState(projectDescription);
 
-  const [envs, setEnvs] = useState<EnvItem[]>([]);
+  const environmentsKey = queryKeys.environments(user?.id ?? 0, projectId);
+  const environmentsQuery = useQuery({
+    queryKey: environmentsKey,
+    queryFn: async () =>
+      (await api.get<{ environments: EnvItem[] }>(`/api/projects/${projectId}/environments`)).data.environments,
+    enabled: Boolean(user?.id),
+  });
+  const usersQuery = useQuery({
+    queryKey: queryKeys.users(user?.id ?? 0),
+    queryFn: async () => (await api.get<{ users: UserOption[] }>('/api/users')).data.users,
+    enabled: Boolean(user?.id),
+  });
+  const envs = environmentsQuery.data ?? [];
+  const allUsers = usersQuery.data ?? [];
   const [newEnvName, setNewEnvName] = useState('');
   const [newEnvColor, setNewEnvColor] = useState('#64748b');
   const [reassignTargetByEnv, setReassignTargetByEnv] = useState<Record<number, number>>({});
   const [environmentToDelete, setEnvironmentToDelete] = useState<EnvItem | null>(null);
   const [deletingEnvironment, setDeletingEnvironment] = useState(false);
 
-  const [allUsers, setAllUsers] = useState<UserOption[]>([]);
-
   const loadEnvs = async () => {
-    const res = await api.get<{ environments: EnvItem[] }>(`/api/projects/${projectId}/environments`);
-    setEnvs(res.data.environments);
+    await queryClient.invalidateQueries({ queryKey: environmentsKey });
   };
 
   const loadUsers = async () => {
-    const res = await api.get<{ users: UserOption[] }>('/api/users');
-    setAllUsers(res.data.users);
+    await queryClient.invalidateQueries({ queryKey: queryKeys.users(user?.id ?? 0) });
   };
 
   useEffect(() => {
-    let active = true;
-    Promise.all([
-      api.get<{ environments: EnvItem[] }>(`/api/projects/${projectId}/environments`),
-      api.get<{ users: UserOption[] }>('/api/users'),
-    ])
-      .then(([environmentResponse, usersResponse]) => {
-        if (!active) return;
-        setEnvs(environmentResponse.data.environments);
-        setAllUsers(usersResponse.data.users);
-      })
-      .catch(() => {
-        if (active) notify('error', 'Project settings could not be loaded.');
-      });
-    return () => { active = false; };
-  }, [projectId, notify]);
+    if (environmentsQuery.isError || usersQuery.isError) {
+      notify('error', 'Project settings could not be loaded.');
+    }
+  }, [environmentsQuery.isError, notify, usersQuery.isError]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -148,7 +151,7 @@ export default function ProjectSettingsModal({
         `/api/projects/${projectId}/environments/reorder`,
         { orderedIds: copy.map((c) => c.id) }
       );
-      setEnvs(res.data.environments);
+      queryClient.setQueryData(environmentsKey, res.data.environments);
       onUpdated();
     } catch (err: unknown) {
       notify('error', (err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Environment order could not be updated.');
