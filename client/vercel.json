@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://your-api-project.vercel.app/api/$1"
+      "destination": "https://server-sable-zeta-31.vercel.app/api/$1"
     },
     {
       "source": "/(.*)",
